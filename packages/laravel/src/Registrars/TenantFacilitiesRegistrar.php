@@ -23,12 +23,15 @@ use Illuminate\Session\Middleware\StartSession;
 use Illuminate\Session\SessionManager;
 use Illuminate\Session\Store as SessionStore;
 use Illuminate\View\Middleware\ShareErrorsFromSession;
+use InvalidArgumentException;
 use Override;
 use Packman\Attributes\Spi;
 use Packman\Attributes\SpiKind;
 use Packman\Foundation\Contracts\PackageRegistrar;
 use PDO;
 use Tenant\Contracts\Verification\BindingVerifier;
+use Tenant\Contracts\Verification\FacetAccessFactory;
+use Tenant\Contracts\Verification\RuntimeBindingVerifier;
 use Tenant\Data\Verification\BindingVerificationInput;
 use Tenant\Exceptions\TenantFailure;
 use Tenant\Laravel\Configuration\TenantOptions;
@@ -71,19 +74,25 @@ final class TenantFacilitiesRegistrar implements PackageRegistrar
         $options = FrameworkConfig::service($app, TenantOptions::class, TenantOptions::class);
 
         if ($options->runtimeProfile === 'laravel-pg-database') {
-            FrameworkConfig::service($app, 'db', DatabaseManager::class)->extend('tenant-guarded-pgsql', static function (array $config, string $name) use ($app, $owner): Connection {
+            FrameworkConfig::service($app, 'db', DatabaseManager::class)->extend('tenant-guarded-pgsql', static function (array $config, string $name) use ($app, $owner, $options): Connection {
                 $guard = $owner->guard();
                 $config = FrameworkConfig::asMap($config);
                 $config['driver'] = 'pgsql';
                 $config['name'] = $name;
 
-                if (! is_string($config['database'] ?? null) || ! is_string($config['prefix'] ?? '')) {
+                $database = $config['database'] ?? null;
+                $prefix = $config['prefix'] ?? '';
+                if (! is_string($database) || ! is_string($prefix)) {
                     throw new TenantFailure('facility_configuration');
                 }
 
-                return new GuardedConnection(static function () use ($app, $config, $owner): PDO {
+                $pdoOptions = self::validatedNonPersistentOptions($config['options'] ?? null);
+                $effectiveConfig = $config;
+                $effectiveConfig['options'] = $pdoOptions;
+
+                return new GuardedConnection(static function () use ($app, $effectiveConfig, $options, $owner): PDO {
                     foreach (['connect_via_database', 'connect_via_port', 'search_path', 'schema', 'server_options'] as $forbidden) {
-                        if (array_key_exists($forbidden, $config)) {
+                        if (array_key_exists($forbidden, $effectiveConfig)) {
                             throw new TenantFailure('facility_configuration');
                         }
                     }
@@ -91,22 +100,40 @@ final class TenantFacilitiesRegistrar implements PackageRegistrar
                     if (! $descriptor instanceof ResourceDescriptor) {
                         throw new TenantFailure('unsupported_capability');
                     }
+                    self::validatedNonPersistentOptions($descriptor->route['options'] ?? null);
+                    self::validatedNonPersistentOptions($descriptor->options['options'] ?? null);
+
                     foreach (['host', 'database', 'username', 'password'] as $key) {
-                        if (! isset($config[$key], $descriptor->route[$key]) || $config[$key] !== $descriptor->route[$key]) {
+                        if (! isset($effectiveConfig[$key], $descriptor->route[$key]) || $effectiveConfig[$key] !== $descriptor->route[$key]) {
                             throw new TenantFailure('facility_configuration');
                         }
                     }
                     foreach (['port', 'sslmode', 'sslcert', 'sslkey', 'sslrootcert'] as $key) {
-                        if (($config[$key] ?? null) !== ($descriptor->route[$key] ?? null)) {
+                        if (($effectiveConfig[$key] ?? null) !== ($descriptor->route[$key] ?? null)) {
                             throw new TenantFailure('facility_configuration');
                         }
                     }
                     $expected = $owner->current()->context->binding ?? throw new TenantFailure('missing');
-                    FrameworkConfig::service($app, BindingVerifier::class, BindingVerifier::class)
-                        ->verify(new BindingVerificationInput($expected, $descriptor));
 
-                    return (new PostgresConnector)->connect([...$config, 'search_path' => 'public']);
-                }, $config['database'], $config['prefix'] ?? '', $config, $guard);
+                    try {
+                        $access = $app->bound(FacetAccessFactory::class)
+                            ? FrameworkConfig::service($app, FacetAccessFactory::class, FacetAccessFactory::class)
+                                ->fromRoute($descriptor->route, $descriptor->options)
+                            : $descriptor;
+                    } catch (InvalidArgumentException $exception) {
+                        throw new TenantFailure('facility_configuration', [$exception]);
+                    }
+
+                    $verifier = $app->bound(RuntimeBindingVerifier::class)
+                        ? FrameworkConfig::service($app, RuntimeBindingVerifier::class, BindingVerifier::class)
+                        : FrameworkConfig::service($app, BindingVerifier::class, BindingVerifier::class);
+                    $verifier->verify(new BindingVerificationInput($expected, $access));
+
+                    return (new PostgresConnector)->connect([
+                        ...$effectiveConfig,
+                        'search_path' => $options->effectiveDatabaseSearchPath(),
+                    ]);
+                }, $database, $prefix, $effectiveConfig, $guard);
             });
         }
 
@@ -190,5 +217,22 @@ final class TenantFacilitiesRegistrar implements PackageRegistrar
                 );
             }
         });
+    }
+
+    /** @return array<int|string, mixed> */
+    private static function validatedNonPersistentOptions(mixed $rawOptions): array
+    {
+        if ($rawOptions === null) {
+            return [PDO::ATTR_PERSISTENT => false];
+        }
+
+        if (! is_array($rawOptions)
+            || (array_key_exists(PDO::ATTR_PERSISTENT, $rawOptions) && $rawOptions[PDO::ATTR_PERSISTENT] !== false)) {
+            throw new TenantFailure('facility_configuration');
+        }
+
+        $rawOptions[PDO::ATTR_PERSISTENT] = false;
+
+        return $rawOptions;
     }
 }

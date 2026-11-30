@@ -16,6 +16,7 @@ use Tenant\Data\Verification\BindingExpectation;
 use Tenant\Data\Verification\BindingVerificationInput;
 use Tenant\Exceptions\ArchiveUnverified;
 use Tenant\Exceptions\ResourceQuarantined;
+use Tenant\Postgres\Data\Binding\ClusterRouteCatalog;
 use Tenant\Postgres\Data\Binding\PhysicalAccess;
 use Tenant\Postgres\Data\Provisioning\ResourceSnapshot;
 use Tenant\Postgres\Internal\Binding\PostgresBindingVerifier;
@@ -25,16 +26,24 @@ use Tenant\Postgres\Internal\Database\PostgresRoute;
 use Tenant\Postgres\Internal\Lifecycle\LifecycleJournal;
 use Tenant\Postgres\Internal\Recovery\AnchorHistory;
 use Tenant\Postgres\Internal\Recovery\PhysicalFence;
+use Throwable;
 
 /** Privileged operator control. Executes no pg_restore, CREATE, DROP, or automatic replay. */
 #[Api(since: '1.0')]
 final readonly class RecoveryOperator
 {
     /**
-     * @param  Closure(object): array<string, mixed>  $managementRoute  Owner-only route, restricted to the catalog server.
+     * @param  Closure(object): array<string, mixed>  $managementRoute  Owner-only route, restricted to the target cluster direct endpoint.
      * @param  (Closure(object): array<string, mixed>)|null  $runtimeRoute
      */
-    private function __construct(private Connection $catalog, private LifecycleJournal $journal, private Closure $managementRoute, private string $runtimeRole, private ?Closure $runtimeRoute = null) {}
+    private function __construct(
+        private Connection $catalog,
+        private LifecycleJournal $journal,
+        private Closure $managementRoute,
+        private string $runtimeRole,
+        private ?Closure $runtimeRoute = null,
+        private ?ClusterRouteCatalog $clusters = null,
+    ) {}
 
     public function admit(RecoveryIntent $intent, Admission $admission): RecoveryPlan
     {
@@ -101,50 +110,69 @@ final readonly class RecoveryOperator
                 throw new ResourceQuarantined('Target admission must be closed.');
             }
             $route = ($this->managementRoute)($row);
-            $central = DbRow::configMap($this->catalog);
             $rowDatabase = DbRow::str($row, 'database_name');
             $routePort = $route['port'] ?? 5432;
-            $centralPort = $central['port'] ?? 5432;
+            $routeHost = $route['host'] ?? null;
             if (! PostgresRoute::isDirect($route)
                 || ($route['database'] ?? null) !== $rowDatabase
-                || ($route['host'] ?? null) !== ($central['host'] ?? null)
+                || ! is_string($routeHost)
+                || $routeHost === ''
                 || (! is_int($routePort) && ! is_string($routePort))
-                || (! is_int($centralPort) && ! is_string($centralPort))
-                || (int) $routePort !== (int) $centralPort
+                || (int) $routePort < 1
+                || (int) $routePort > 65535
                 || preg_match('/^[A-Za-z0-9_]{1,63}$/D', $this->runtimeRole) !== 1) {
                 throw new ResourceQuarantined('Recovery route mismatch.');
             }
+            if ($this->clusters !== null) {
+                $expectedMgmt = $this->clusters->managementRouteFor(DbRow::str($row, 'cluster_id'), $rowDatabase);
+                $expectedPort = $expectedMgmt['port'] ?? 5432;
+                if ((! is_int($expectedPort) && ! is_string($expectedPort))
+                    || $routeHost !== ($expectedMgmt['host'] ?? null)
+                    || (int) $routePort !== (int) $expectedPort
+                    || $route['database'] !== ($expectedMgmt['database'] ?? null)) {
+                    throw new ResourceQuarantined('Recovery route does not match cluster management catalog.');
+                }
+            }
+            $route = PostgresRoute::enforceNonPersistent($route);
             $pdo = (new PostgresConnector)->connect($route);
-            $pdo->exec('SET search_path TO public');
-            $fence();
-            $marker = ['protocol' => 'tenant.binding/1', 'owner_id' => 'tenant-postgres', 'resource_ref' => $plan->archive->resourceRef, 'incarnation' => $plan->archive->incarnation, 'recovery_generation' => $plan->archive->recoveryGeneration];
-            $beforeStmt = $pdo->query('SELECT protocol,owner_id,resource_ref,incarnation,recovery_generation FROM public.tenant_binding');
-            if ($beforeStmt === false || $beforeStmt->fetchAll(PDO::FETCH_ASSOC) !== [$marker]) {
-                throw new ResourceQuarantined('Restored marker differs from original archive.');
-            }
-            $incarnation = (string) Str::uuid7();
-            $revision = (string) Str::uuid7();
-            $rowRef = DbRow::str($row, 'resource_ref');
-            // Durable claim before the marker changes; partial completion stays quarantined.
-            $this->claimRecoveryTarget($row, $incarnation, $revision, $generation);
-            // Reuse the P4.1 exact-marker CAS writer; restore is a different expected
-            // source marker, not a second stamping engine.
-            $writer = new MarkerWriter(new ConnectionFactory(new Container), $route, $this->runtimeRole, $generation, $marker, $fence);
-            $writer->stamp(new ResourceSnapshot($rowRef, $incarnation, DbRow::int($row, 'template_version'), DbRow::str($row, 'cluster_id'), $rowDatabase));
-            $expected = ['protocol' => 'tenant.binding/1', 'owner_id' => 'tenant-postgres', 'resource_ref' => $rowRef, 'incarnation' => $incarnation, 'recovery_generation' => $generation];
-            $afterStmt = $pdo->query('SELECT protocol,owner_id,resource_ref,incarnation,recovery_generation FROM public.tenant_binding');
-            if ($afterStmt === false || $afterStmt->fetchAll(PDO::FETCH_ASSOC) !== [$expected]) {
-                throw new ResourceQuarantined('Replacement marker verification failed.');
-            }
-            $fence();
-            $this->journal->assertHistory();
-            if ($this->catalog->table('tenant_pg_resources')->where('resource_ref', $rowRef)->where('incarnation', $incarnation)->update(['status' => 'quarantined', 'deleted_at' => null]) !== 1) {
-                throw new ResourceQuarantined('Recovery target changed.');
-            }
-            $recovery = new ResourceRecovery($rowRef, $incarnation, $revision, $generation);
-            $this->verifyReplacement($recovery);
+            try {
+                $pdo->exec('SET search_path TO public');
+                $fence();
+                $marker = ['protocol' => 'tenant.binding/1', 'owner_id' => 'tenant-postgres', 'resource_ref' => $plan->archive->resourceRef, 'incarnation' => $plan->archive->incarnation, 'recovery_generation' => $plan->archive->recoveryGeneration];
+                $beforeStmt = $pdo->query('SELECT protocol,owner_id,resource_ref,incarnation,recovery_generation FROM public.tenant_binding');
+                if ($beforeStmt === false || $beforeStmt->fetchAll(PDO::FETCH_ASSOC) !== [$marker]) {
+                    throw new ResourceQuarantined('Restored marker differs from original archive.');
+                }
+                $incarnation = (string) Str::uuid7();
+                $revision = (string) Str::uuid7();
+                $rowRef = DbRow::str($row, 'resource_ref');
+                // Durable claim before the marker changes; partial completion stays quarantined.
+                $this->claimRecoveryTarget($row, $incarnation, $revision, $generation);
+                // Reuse the P4.1 exact-marker CAS writer; restore is a different expected
+                // source marker, not a second stamping engine.
+                $writer = new MarkerWriter(new ConnectionFactory(new Container), $route, $this->runtimeRole, $generation, $marker, $fence);
+                $writer->stamp(new ResourceSnapshot($rowRef, $incarnation, DbRow::int($row, 'template_version'), DbRow::str($row, 'cluster_id'), $rowDatabase));
+                $expected = ['protocol' => 'tenant.binding/1', 'owner_id' => 'tenant-postgres', 'resource_ref' => $rowRef, 'incarnation' => $incarnation, 'recovery_generation' => $generation];
+                $afterStmt = $pdo->query('SELECT protocol,owner_id,resource_ref,incarnation,recovery_generation FROM public.tenant_binding');
+                if ($afterStmt === false || $afterStmt->fetchAll(PDO::FETCH_ASSOC) !== [$expected]) {
+                    throw new ResourceQuarantined('Replacement marker verification failed.');
+                }
+                $fence();
+                $this->journal->assertHistory();
+                if ($this->catalog->table('tenant_pg_resources')->where('resource_ref', $rowRef)->where('incarnation', $incarnation)->update(['status' => 'quarantined', 'deleted_at' => null]) !== 1) {
+                    throw new ResourceQuarantined('Recovery target changed.');
+                }
+                $recovery = new ResourceRecovery($rowRef, $incarnation, $revision, $generation);
+                $this->verifyReplacement($recovery);
 
-            return $recovery;
+                return $recovery;
+            } finally {
+                try {
+                    $pdo->exec('RESET search_path');
+                } catch (Throwable) {
+                }
+                $pdo = null;
+            }
         });
     }
 
@@ -213,8 +241,8 @@ final readonly class RecoveryOperator
         if ($row === null || DbRow::str($row, 'recovery_generation') !== $r->recoveryGeneration || $r->recoveryGeneration !== $this->journal->assertHistory()) {
             throw new ResourceQuarantined('Replacement generation differs.');
         }
-        $verifier = new PostgresBindingVerifier($this->catalog, $this->runtimeRoute, $this->journal->recoveryAnchor(), maintenance: true);
-        $verifier->verify(new BindingVerificationInput(new BindingExpectation($r->resourceRef, $r->incarnation, $r->routeRevision), new PhysicalAccess(($this->runtimeRoute)($row))));
+        $verifier = new PostgresBindingVerifier($this->catalog, $this->runtimeRoute, $this->journal->recoveryAnchor(), maintenance: true, clusters: $this->clusters);
+        $verifier->verify(new BindingVerificationInput(new BindingExpectation($r->resourceRef, $r->incarnation, $r->routeRevision), new PhysicalAccess(PostgresRoute::enforceNonPersistent(($this->runtimeRoute)($row)))));
     }
 
     private function target(RecoveryIntent $intent): object

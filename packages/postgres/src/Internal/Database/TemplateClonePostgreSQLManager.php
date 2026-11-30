@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Tenant\Postgres\Internal\Database;
 
 use Closure;
+use Illuminate\Container\Container;
 use Illuminate\Database\Connection;
+use Illuminate\Database\Connectors\ConnectionFactory;
 use Packman\Attributes\Internal;
 use RuntimeException;
 use Tenant\Postgres\Data\Provisioning\ResourceSnapshot;
@@ -22,13 +24,15 @@ final readonly class TemplateClonePostgreSQLManager
 {
     /** @param Closure(ResourceSnapshot): void $verifyBinding
      *  @param Closure(ResourceSnapshot): void $stampNewBinding
-     *  @param (Closure(): void)|null $assertFence */
+     *  @param (Closure(): void)|null $assertFence
+     *  @param array<string, mixed>|null $managementRoute */
     public function __construct(
         private Connection $connection,
         private TemplateIntegrityVerifier $integrity,
         private Closure $verifyBinding,
         private Closure $stampNewBinding,
         private ?Closure $assertFence = null,
+        private ?array $managementRoute = null,
     ) {}
 
     public function createOrVerify(ResourceSnapshot $snapshot, string $templateDatabase): bool
@@ -52,23 +56,26 @@ final readonly class TemplateClonePostgreSQLManager
             if (DbRow::str($template, 'db_name') !== $templateDatabase) {
                 throw new RuntimeException('Template binding changed.');
             }
-            if ($this->databaseExists($snapshot->databaseName)) {
+
+            return $this->withTargetConnection(function (Connection $target) use ($snapshot, $templateDatabase): bool {
+                if ($this->databaseExists($target, $snapshot->databaseName)) {
+                    $this->integrity->verifyAccount($snapshot);
+                    ($this->verifyBinding)($snapshot);
+
+                    return false;
+                }
+
+                // No automatic CREATE retry: a lost connection may conceal a committed DDL.
+                $this->fence();
+                $target->getPdo()->exec('CREATE DATABASE '.PostgresIdentifier::quote($snapshot->databaseName).' TEMPLATE '.PostgresIdentifier::quote($templateDatabase).' STRATEGY WAL_LOG');
+                $this->fence();
+                ($this->stampNewBinding)($snapshot);
+                $this->fence();
                 $this->integrity->verifyAccount($snapshot);
                 ($this->verifyBinding)($snapshot);
 
-                return false;
-            }
-
-            // No automatic CREATE retry: a lost connection may conceal a committed DDL.
-            $this->fence();
-            $this->connection->getPdo()->exec('CREATE DATABASE '.PostgresIdentifier::quote($snapshot->databaseName).' TEMPLATE '.PostgresIdentifier::quote($templateDatabase).' STRATEGY WAL_LOG');
-            $this->fence();
-            ($this->stampNewBinding)($snapshot);
-            $this->fence();
-            $this->integrity->verifyAccount($snapshot);
-            ($this->verifyBinding)($snapshot);
-
-            return true;
+                return true;
+            });
         } finally {
             $this->connection->select('SELECT pg_advisory_unlock(hashtextextended(?, 0))', [$lockKey]);
         }
@@ -92,8 +99,37 @@ final readonly class TemplateClonePostgreSQLManager
         }
     }
 
-    private function databaseExists(string $name): bool
+    /**
+     * @template T
+     *
+     * @param  Closure(Connection): T  $work
+     * @return T
+     */
+    private function withTargetConnection(Closure $work): mixed
     {
-        return $this->connection->selectOne('SELECT datname FROM pg_database WHERE datname = ?', [$name]) !== null;
+        if ($this->managementRoute === null) {
+            return $work($this->connection);
+        }
+
+        $route = PostgresRoute::withConnectionDefaults($this->managementRoute, DbRow::configMap($this->connection));
+        if (! PostgresRoute::isDirect($route)) {
+            throw new RuntimeException('Cluster clone management route must be direct.');
+        }
+
+        $target = (new ConnectionFactory(new Container))->make($route, 'tenant-pg-cluster-clone');
+        try {
+            if ($target->transactionLevel() !== 0) {
+                throw new RuntimeException('Cluster clone must run outside a transaction.');
+            }
+
+            return $work($target);
+        } finally {
+            $target->disconnect();
+        }
+    }
+
+    private function databaseExists(Connection $target, string $name): bool
+    {
+        return $target->selectOne('SELECT datname FROM pg_database WHERE datname = ?', [$name]) !== null;
     }
 }

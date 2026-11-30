@@ -82,6 +82,19 @@ final readonly class ProvisioningOwner implements PostgresLifecycle
         return ErrorBoundary::run(fn (): OperationReceipt => $this->physical()->request($intent, $key, $admission), 'effect');
     }
 
+    public function dropUnactivated(
+        string $resourceRef,
+        string $incarnation,
+        OperationKey $claimKey,
+        Admission $admission,
+        ?string $expectedDatabaseOid = null,
+    ): OperationReceipt {
+        return ErrorBoundary::run(
+            fn (): OperationReceipt => $this->physical()->dropUnactivated($resourceRef, $incarnation, $claimKey, $admission, $expectedDatabaseOid),
+            'effect',
+        );
+    }
+
     public function admitRecovery(RecoveryIntent $intent, Admission $admission): RecoveryPlan
     {
         return ErrorBoundary::run(fn (): RecoveryPlan => ($this->recovery ?? throw new RecoveryUnsupported)->admit($intent, $admission), 'recovery');

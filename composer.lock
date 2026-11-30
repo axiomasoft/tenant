@@ -4,15 +4,15 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "8435c2aa19659d7748b58b1fdc13f20c",
+    "content-hash": "cd5d850e9494ce109c7cc9c5e030a40f",
     "packages": [
         {
             "name": "axiomasoft/packman",
-            "version": "0.1.1",
+            "version": "0.1.2",
             "dist": {
                 "type": "path",
                 "url": "../packman/packages/core",
-                "reference": "03f3e687e4608163b53dc8a812169735f45ddf0c"
+                "reference": "1c1c84b6dfb3fcfbe432dc1b680d5fdb1fb03cab"
             },
             "require": {
                 "php": "^8.4",
@@ -73,6 +73,7 @@
                 }
             ],
             "description": "Packman unified ecosystem kernel — attributes, foundation registrars, context contracts, JsonDocument, configuration options/compiler/cache, RFC 9457 error registry, doctor diagnostics, domain events, features, and settings contracts.",
+            "homepage": "https://github.com/axiomasoft/packman",
             "keywords": [
                 "attributes",
                 "config",
@@ -83,6 +84,11 @@
                 "packman",
                 "php"
             ],
+            "support": {
+                "issues": "https://github.com/axiomasoft/packman/issues",
+                "source": "https://github.com/axiomasoft/packman",
+                "security": "https://github.com/axiomasoft/packman/blob/main/SECURITY.md"
+            },
             "transport-options": {
                 "symlink": true,
                 "relative": true
@@ -90,11 +96,11 @@
         },
         {
             "name": "axiomasoft/packman-schema",
-            "version": "0.1.1",
+            "version": "0.1.2",
             "dist": {
                 "type": "path",
                 "url": "../packman/packages/schema",
-                "reference": "80134fd6eba0ab2ff4d9dbc29af498a563f3b0f2"
+                "reference": "927f0235f4280e4859cd4daefe1c885fa57e83b8"
             },
             "require": {
                 "axiomasoft/packman": "^0.1",
@@ -132,7 +138,19 @@
             "license": [
                 "MIT"
             ],
+            "authors": [
+                {
+                    "name": "Dmitry Vostrikov",
+                    "email": "dv.vostrikov@gmail.com"
+                }
+            ],
             "description": "Universal Packman schema governance, schema sets, table ownership, prefix fingerprinting, PostgreSQL constraint naming, and step compiler.",
+            "homepage": "https://github.com/axiomasoft/packman",
+            "support": {
+                "issues": "https://github.com/axiomasoft/packman/issues",
+                "source": "https://github.com/axiomasoft/packman",
+                "security": "https://github.com/axiomasoft/packman/blob/main/SECURITY.md"
+            },
             "transport-options": {
                 "symlink": true,
                 "relative": true
@@ -140,16 +158,16 @@
         },
         {
             "name": "axiomasoft/tenant",
-            "version": "1.0.x-dev",
+            "version": "1.0.0",
             "dist": {
                 "type": "path",
                 "url": "packages/core",
-                "reference": "dd82ef3802a1b944c1f250f8f248d8d786abfa27"
+                "reference": "b900a9667e590c268e5db0eb48e6fca88507ebff"
             },
             "require": {
-                "axiomasoft/packman": "^0.1",
+                "axiomasoft/packman": "^0.1.2",
                 "ext-intl": "*",
-                "php": ">=8.4 <8.6"
+                "php": ">=8.4 <8.7"
             },
             "type": "library",
             "extra": {
@@ -180,6 +198,9 @@
                     "src/aliases.php"
                 ]
             },
+            "license": [
+                "MIT"
+            ],
             "description": "Portable isolation context and scoped execution contracts.",
             "transport-options": {
                 "symlink": true,
@@ -188,14 +209,14 @@
         },
         {
             "name": "axiomasoft/tenant-laravel",
-            "version": "1.0.x-dev",
+            "version": "1.0.0",
             "dist": {
                 "type": "path",
                 "url": "packages/laravel",
-                "reference": "8d219fee88a0283f9e923e29eb6832cc0c79851f"
+                "reference": "f90a8990feec51cb111f5cf5ce763c1fd9ecc9ca"
             },
             "require": {
-                "axiomasoft/packman": "^0.1",
+                "axiomasoft/packman": "^0.1.2",
                 "axiomasoft/tenant": "^1.0",
                 "ext-intl": "*",
                 "ext-posix": "*",
@@ -209,7 +230,10 @@
                 "illuminate/support": "^12.0 || ^13.0",
                 "laravel/framework": "^12.0 || ^13.0",
                 "league/flysystem-local": "^3.0",
-                "php": ">=8.4 <8.6"
+                "php": ">=8.4 <8.7"
+            },
+            "suggest": {
+                "axiomasoft/tenant-postgres": "Provides SchemaSearchPath and PostgreSQL physical isolation ownership (^1.0)."
             },
             "type": "library",
             "extra": {
@@ -245,6 +269,9 @@
                     "src/aliases.php"
                 ]
             },
+            "license": [
+                "MIT"
+            ],
             "description": "Guarded Laravel facilities for the Tenant runtime.",
             "transport-options": {
                 "symlink": true,
@@ -253,15 +280,15 @@
         },
         {
             "name": "axiomasoft/tenant-postgres",
-            "version": "1.0.x-dev",
+            "version": "1.0.0",
             "dist": {
                 "type": "path",
                 "url": "packages/postgres",
-                "reference": "3f4462a7ded10bdb449e4a207147ccc95d94826a"
+                "reference": "029cb8f913c57ae79a015ddd29723d2ee9ddef02"
             },
             "require": {
-                "axiomasoft/packman": "^0.1",
-                "axiomasoft/packman-schema": "^0.1",
+                "axiomasoft/packman": "^0.1.2",
+                "axiomasoft/packman-schema": "^0.1.2",
                 "axiomasoft/tenant": "^1.0",
                 "ext-pdo": "*",
                 "ext-pdo_pgsql": "*",
@@ -269,7 +296,7 @@
                 "illuminate/contracts": "^12.0 || ^13.0",
                 "illuminate/database": "^12.0 || ^13.0",
                 "illuminate/support": "^12.0 || ^13.0",
-                "php": ">=8.4 <8.6",
+                "php": ">=8.4 <8.7",
                 "ramsey/uuid": "^4.7"
             },
             "type": "library",
@@ -303,6 +330,9 @@
                     "src/aliases.php"
                 ]
             },
+            "license": [
+                "MIT"
+            ],
             "description": "PostgreSQL physical isolation support for Tenant.",
             "transport-options": {
                 "symlink": true,
@@ -6231,11 +6261,11 @@
     "packages-dev": [
         {
             "name": "axiomasoft/packman-devtools",
-            "version": "0.1.1",
+            "version": "0.1.2",
             "dist": {
                 "type": "path",
                 "url": "../packman/packages/devtools",
-                "reference": "e733e967eccd29ce2ce030d8c85291770bc583ae"
+                "reference": "85d865c0146c548aa0a59c91e1ebfa78056922c7"
             },
             "require": {
                 "axiomasoft/packman": "^0.1",
@@ -6280,7 +6310,19 @@
             "license": [
                 "MIT"
             ],
+            "authors": [
+                {
+                    "name": "Dmitry Vostrikov",
+                    "email": "dv.vostrikov@gmail.com"
+                }
+            ],
             "description": "Shared monorepo quality gates, API/error/config scanners, scaffolding stubs, Rector rules, AI pack sync, and subtree split tools for Packman.",
+            "homepage": "https://github.com/axiomasoft/packman",
+            "support": {
+                "issues": "https://github.com/axiomasoft/packman/issues",
+                "source": "https://github.com/axiomasoft/packman",
+                "security": "https://github.com/axiomasoft/packman/blob/main/SECURITY.md"
+            },
             "transport-options": {
                 "symlink": true,
                 "relative": true
@@ -6288,11 +6330,11 @@
         },
         {
             "name": "axiomasoft/packman-panels",
-            "version": "0.1.1",
+            "version": "0.1.2",
             "dist": {
                 "type": "path",
                 "url": "../packman/packages/panels",
-                "reference": "6ca35336cb919362098ae5b2081c975f8cec3351"
+                "reference": "81164e8345b8cc28ca7538384515882460d53c1b"
             },
             "require": {
                 "axiomasoft/packman": "^0.1",
@@ -6334,7 +6376,19 @@
             "license": [
                 "MIT"
             ],
+            "authors": [
+                {
+                    "name": "Dmitry Vostrikov",
+                    "email": "dv.vostrikov@gmail.com"
+                }
+            ],
             "description": "Universal Packman headless panel descriptors, two-phase PanelRegistry/PanelRecipe builder, slot/form data projection, admission evaluation, and SQL saved views.",
+            "homepage": "https://github.com/axiomasoft/packman",
+            "support": {
+                "issues": "https://github.com/axiomasoft/packman/issues",
+                "source": "https://github.com/axiomasoft/packman",
+                "security": "https://github.com/axiomasoft/packman/blob/main/SECURITY.md"
+            },
             "transport-options": {
                 "symlink": true,
                 "relative": true
@@ -6342,11 +6396,11 @@
         },
         {
             "name": "axiomasoft/packman-testkit",
-            "version": "0.1.1",
+            "version": "0.1.2",
             "dist": {
                 "type": "path",
                 "url": "../packman/packages/testkit",
-                "reference": "1a8e30e1794ae2927d05bb8da6d5f69a408bc9ab"
+                "reference": "f239d9b8debea8aa9f96cd0f985e33a3992df3db"
             },
             "require": {
                 "axiomasoft/packman": "^0.1",
@@ -6391,7 +6445,19 @@
             "license": [
                 "MIT"
             ],
+            "authors": [
+                {
+                    "name": "Dmitry Vostrikov",
+                    "email": "dv.vostrikov@gmail.com"
+                }
+            ],
             "description": "Shared testing harnesses, PostgreSQL database isolation, concurrency barriers, contract assertions, and fake recorders for Packman packages.",
+            "homepage": "https://github.com/axiomasoft/packman",
+            "support": {
+                "issues": "https://github.com/axiomasoft/packman/issues",
+                "source": "https://github.com/axiomasoft/packman",
+                "security": "https://github.com/axiomasoft/packman/blob/main/SECURITY.md"
+            },
             "transport-options": {
                 "symlink": true,
                 "relative": true
@@ -6399,19 +6465,19 @@
         },
         {
             "name": "axiomasoft/tenant-panels",
-            "version": "1.0.x-dev",
+            "version": "1.0.0",
             "dist": {
                 "type": "path",
                 "url": "packages/panels",
-                "reference": "f0b15482344084a49307da23b6d7ce58c3a41009"
+                "reference": "5103f9d88e4fa03b61df8e04298eecac8ecdb2ea"
             },
             "require": {
-                "axiomasoft/packman": "^0.1",
-                "axiomasoft/packman-panels": "^0.1",
+                "axiomasoft/packman": "^0.1.2",
+                "axiomasoft/packman-panels": "^0.1.2",
                 "axiomasoft/tenant": "^1.0",
                 "illuminate/contracts": "^12.0 || ^13.0",
                 "illuminate/support": "^12.0 || ^13.0",
-                "php": ">=8.4 <8.6"
+                "php": ">=8.4 <8.7"
             },
             "type": "library",
             "extra": {
@@ -6435,6 +6501,9 @@
                     "Tenant\\Panels\\": "src/"
                 }
             },
+            "license": [
+                "MIT"
+            ],
             "description": "Optional Packman panel admission inside the shared Tenant isolation runtime.",
             "transport-options": {
                 "symlink": true,
@@ -11397,7 +11466,7 @@
     "prefer-stable": true,
     "prefer-lowest": false,
     "platform": {
-        "php": ">=8.4 <8.6",
+        "php": ">=8.4 <8.7",
         "ext-intl": "*",
         "ext-pdo_pgsql": "*",
         "ext-posix": "*",

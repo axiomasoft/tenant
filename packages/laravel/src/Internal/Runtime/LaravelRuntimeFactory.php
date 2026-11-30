@@ -13,6 +13,7 @@ use Illuminate\Database\DatabaseManager;
 use Illuminate\Session\SessionManager;
 use InvalidArgumentException;
 use LogicException;
+use Override;
 use Packman\Attributes\Internal;
 use Tenant\Composition\CompositionBuilder;
 use Tenant\Contracts\Context\ContextResolver;
@@ -21,15 +22,21 @@ use Tenant\Contracts\Runtime\Facility;
 use Tenant\Contracts\Runtime\ObservationSink;
 use Tenant\Contracts\Runtime\ParticipantFactory;
 use Tenant\Contracts\Verification\BindingVerifier;
+use Tenant\Contracts\Verification\FacetAccessFactory;
+use Tenant\Contracts\Verification\RuntimeBindingVerifier;
 use Tenant\Data\Composition\CapabilityId;
 use Tenant\Data\Composition\ParticipantDeclaration;
 use Tenant\Data\Context\ContextState;
 use Tenant\Data\Context\Purpose;
 use Tenant\Data\Context\Selection;
+use Tenant\Data\Verification\BindingVerificationInput;
+use Tenant\Data\Verification\VerifiedBinding;
 use Tenant\Exceptions\Context\ScopeRequired;
+use Tenant\Exceptions\TenantFailure;
 use Tenant\Exceptions\Verification\BindingMismatch;
 use Tenant\Laravel\Configuration\TenantOptions;
 use Tenant\Laravel\Contracts\Facilities\ResourceScope;
+use Tenant\Laravel\Data\ResourceDescriptor;
 use Tenant\Laravel\Internal\Configuration\FrameworkConfig;
 use Tenant\Laravel\Internal\Facilities\CacheFacility;
 use Tenant\Laravel\Internal\Facilities\DatabaseFacility;
@@ -54,7 +61,36 @@ final class LaravelRuntimeFactory
         $physical = $options->runtimeProfile === 'laravel-pg-database';
         $services = self::services($app);
         if ($physical) {
-            $verifier = FrameworkConfig::service($app, BindingVerifier::class, BindingVerifier::class);
+            $verifier = $app->bound(RuntimeBindingVerifier::class)
+                ? FrameworkConfig::service($app, RuntimeBindingVerifier::class, BindingVerifier::class)
+                : FrameworkConfig::service($app, BindingVerifier::class, BindingVerifier::class);
+            if ($app->bound(FacetAccessFactory::class)) {
+                $accessFactory = FrameworkConfig::service($app, FacetAccessFactory::class, FacetAccessFactory::class);
+                $innerVerifier = $verifier;
+                $verifier = new class($innerVerifier, $accessFactory) implements BindingVerifier
+                {
+                    public function __construct(
+                        private readonly BindingVerifier $inner,
+                        private readonly FacetAccessFactory $accessFactory,
+                    ) {}
+
+                    #[Override]
+                    public function verify(BindingVerificationInput $input): VerifiedBinding
+                    {
+                        if (! $input->access instanceof ResourceDescriptor) {
+                            return $this->inner->verify($input);
+                        }
+
+                        try {
+                            $access = $this->accessFactory->fromRoute($input->access->route, $input->access->options);
+                        } catch (InvalidArgumentException $exception) {
+                            throw new TenantFailure('facility_configuration', [$exception]);
+                        }
+
+                        return $this->inner->verify(new BindingVerificationInput($input->expected, $access));
+                    }
+                };
+            }
             $profiles = ['laravel-pg-database' => ['version' => 1, 'modes' => ['tenant', 'central'], 'requiredCapabilities' => ['tenant:database', 'tenant:binding-verification', 'tenant:scope-generation'], 'bindingCapability' => 'tenant:binding-verification']];
             array_unshift($services, ['id' => 'host:verifier', 'slot' => 'tenant:binding/default', 'spiVersion' => 1, 'service' => $verifier, 'capabilities' => ['tenant:binding-verification']]);
         } else {

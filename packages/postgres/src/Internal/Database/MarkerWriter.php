@@ -25,7 +25,7 @@ final readonly class MarkerWriter
             throw new RuntimeException('Invalid physical binding.');
         }
         ($this->assertFence)();
-        $config = $this->managementConfig;
+        $config = PostgresRoute::withConnectionDefaults($this->managementConfig);
         $config['database'] = $snapshot->databaseName;
         if (! PostgresRoute::isDirect($config)) {
             throw new RuntimeException('Invalid management route.');

@@ -261,9 +261,28 @@
                             "optional": true,
                             "default": "'laravel-pg-database'",
                             "flags": 1
+                        },
+                        {
+                            "name": "databaseSearchPath",
+                            "type": "string|array|null",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "null",
+                            "flags": 1
                         }
                     ],
                     "return": null,
+                    "doc": []
+                },
+                "effectiveDatabaseSearchPath": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [],
+                    "return": "array",
                     "doc": []
                 },
                 "fromArray": {

@@ -102,6 +102,24 @@ final class GuardedConnection extends PostgresConnection
         }
     }
 
+    public function disconnect(): void
+    {
+        $rawPdo = $this->getRawPdo();
+        $rawReadPdo = $this->getRawReadPdo();
+        $handles = $rawReadPdo === $rawPdo ? [$rawPdo] : [$rawPdo, $rawReadPdo];
+
+        foreach ($handles as $pdo) {
+            if ($pdo instanceof PDO && $pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'pgsql' && ! $pdo->inTransaction()) {
+                try {
+                    $pdo->exec('RESET search_path');
+                } catch (Throwable) {
+                }
+            }
+        }
+
+        parent::disconnect();
+    }
+
     /**
      * @template TReturn
      *

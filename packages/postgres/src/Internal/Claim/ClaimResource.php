@@ -9,6 +9,7 @@ use Illuminate\Database\ConnectionResolverInterface;
 use Illuminate\Database\QueryException;
 use Packman\Attributes\Internal;
 use stdClass;
+use Tenant\Exceptions\ResourceQuarantined;
 use Tenant\Postgres\Contracts\Provisioning\ProvisioningClaim;
 use Tenant\Postgres\Contracts\Provisioning\TemplateIntegrityVerifier;
 use Tenant\Postgres\Data\Provisioning\ClaimRequest;
@@ -129,6 +130,10 @@ final readonly class ClaimResource implements ProvisioningClaim
 
     private function replayResult(stdClass $binding, ClaimRequest $request): ClaimResult
     {
+        if (in_array($binding->status, ['deleting', 'quarantined'], true)) {
+            throw new ResourceQuarantined('The provisioning resource is no longer activatable.');
+        }
+
         if ($binding->deleted_at !== null
             || $binding->status === 'deleted'
             || $binding->signup_key !== $request->requestKey

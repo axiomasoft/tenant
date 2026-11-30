@@ -142,3 +142,18 @@ it('refuses write privileges reachable through noninherited role membership', fu
         $rig->close();
     }
 })->with(['UPDATE', 'UPDATE (resource_ref)', 'schema', 'database']);
+
+it('refuses runtime roles with BYPASSRLS, SUPERUSER, or direct UPDATE privilege on public.tenant_binding', function (string $grant): void {
+    $rig = new BindingIsolationRig(DB::connection('pgsql'));
+    try {
+        expect($rig->verifier->verify($rig->input))->toBeInstanceOf(VerifiedBinding::class);
+        $rig->connection->statement(match ($grant) {
+            'BYPASSRLS' => 'ALTER ROLE "'.$rig->role.'" BYPASSRLS',
+            'SUPERUSER' => 'ALTER ROLE "'.$rig->role.'" SUPERUSER',
+            'UPDATE' => 'GRANT UPDATE ON public.tenant_binding TO "'.$rig->role.'"',
+        });
+        expect(fn (): VerifiedBinding => $rig->verifier->verify($rig->input))->toThrow(BindingMismatch::class);
+    } finally {
+        $rig->close();
+    }
+})->with(['BYPASSRLS', 'SUPERUSER', 'UPDATE']);

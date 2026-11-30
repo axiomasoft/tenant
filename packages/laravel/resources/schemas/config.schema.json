@@ -16,6 +16,13 @@
                     "type": "string",
                     "default": "central"
                 },
+                "database_search_path": {
+                    "type": [
+                        "array",
+                        "null"
+                    ],
+                    "default": null
+                },
                 "facilities": {
                     "type": "object",
                     "properties": {

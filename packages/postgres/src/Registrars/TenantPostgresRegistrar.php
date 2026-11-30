@@ -13,8 +13,10 @@ use Packman\Extensions\Laravel\ExtensionFacetRegistrar;
 use Packman\Foundation\Concerns\RegistersNothingOnBoot;
 use Packman\Foundation\Contracts\PackageRegistrar;
 use Packman\Schema\Laravel\SchemaExtensions;
+use Tenant\Contracts\Verification\FacetAccessFactory;
 use Tenant\Errors\TenantProblemDefinitions;
 use Tenant\Postgres\Database\TenantPostgresExtension;
+use Tenant\Postgres\PhysicalAccessFactory;
 
 /**
  * Registers PostgreSQL central catalog schema sets, schema ownership, and extension diagnostics.
@@ -44,5 +46,7 @@ final class TenantPostgresRegistrar implements PackageRegistrar
             TenantPostgresExtension::class,
             'axiomasoft/tenant-postgres',
         );
+
+        $app->singletonIf(FacetAccessFactory::class, PhysicalAccessFactory::class);
     }
 }
