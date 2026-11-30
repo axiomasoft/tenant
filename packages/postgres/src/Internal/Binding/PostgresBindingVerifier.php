@@ -78,7 +78,6 @@ final readonly class PostgresBindingVerifier implements ManagementBindingVerifie
                     throw new RuntimeException('Management route host missing.');
                 }
                 $connectRoute['host'] = $mgmtHost;
-                $connectRoute['port'] = $mgmt['port'] ?? 5432;
                 foreach (['sslmode', 'sslcert', 'sslkey', 'sslrootcert'] as $tlsKey) {
                     if (array_key_exists($tlsKey, $mgmt)) {
                         $connectRoute[$tlsKey] = $mgmt[$tlsKey];
@@ -86,7 +85,11 @@ final readonly class PostgresBindingVerifier implements ManagementBindingVerifie
                         unset($connectRoute[$tlsKey]);
                     }
                 }
+            } else {
+                $mgmt = DbRow::configMap($this->catalog);
             }
+            $connectRoute['port'] = PostgresRoute::normalizePort($mgmt['port'] ?? 5432)
+                ?? throw new RuntimeException('Management route port invalid.');
             $pdo = $this->connector !== null
                 ? ($this->connector)($connectRoute)
                 : (new PostgresConnector)->connect($connectRoute);
@@ -124,18 +127,15 @@ final readonly class PostgresBindingVerifier implements ManagementBindingVerifie
             : [$cluster->runtimeRouteFor($database)];
 
         $routeHost = $route['host'] ?? null;
-        $routePort = $route['port'] ?? 5432;
-        if (! is_string($routeHost) || (! is_int($routePort) && ! is_string($routePort))) {
+        $routePort = PostgresRoute::normalizePort($route['port'] ?? 5432);
+        if (! is_string($routeHost) || $routePort === null) {
             throw new RuntimeException('Route host or port invalid.');
         }
 
         foreach ($candidates as $candidate) {
-            $candidatePort = $candidate['port'] ?? 5432;
-            if ((! is_int($candidatePort) && ! is_string($candidatePort))) {
-                continue;
-            }
+            $candidatePort = PostgresRoute::normalizePort($candidate['port'] ?? 5432);
             if ($routeHost === ($candidate['host'] ?? null)
-                && (int) $routePort === (int) $candidatePort
+                && $routePort === $candidatePort
                 && ($route['database'] ?? null) === ($candidate['database'] ?? null)) {
                 return;
             }

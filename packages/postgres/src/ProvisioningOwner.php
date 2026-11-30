@@ -82,6 +82,7 @@ final readonly class ProvisioningOwner implements PostgresLifecycle
         return ErrorBoundary::run(fn (): OperationReceipt => $this->physical()->request($intent, $key, $admission), 'effect');
     }
 
+    /** Supply the original physical OID retained independently of compensation when a database exists. */
     public function dropUnactivated(
         string $resourceRef,
         string $incarnation,

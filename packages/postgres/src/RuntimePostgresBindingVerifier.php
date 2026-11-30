@@ -154,7 +154,7 @@ final readonly class RuntimePostgresBindingVerifier implements RuntimeConnection
         }
 
         return [
-            'route' => PostgresRoute::enforceNonPersistent($rawRoute),
+            'route' => PostgresRoute::enforceNonPersistent([...$rawRoute, 'port' => $signedRoute->port]),
             'signedRoute' => $signedRoute,
         ];
     }

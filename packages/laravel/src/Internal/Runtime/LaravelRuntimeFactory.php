@@ -125,9 +125,12 @@ final class LaravelRuntimeFactory
 
     public static function runtimeVerifier(ContainerContract $app): BindingVerifier
     {
-        $verifier = $app->bound(RuntimeBindingVerifier::class)
-            ? FrameworkConfig::service($app, RuntimeBindingVerifier::class, RuntimeBindingVerifier::class)
-            : FrameworkConfig::service($app, BindingVerifier::class, BindingVerifier::class);
+        $contract = match (true) {
+            $app->bound(RuntimeConnectionVerifier::class) => RuntimeConnectionVerifier::class,
+            $app->bound(RuntimeBindingVerifier::class) => RuntimeBindingVerifier::class,
+            default => BindingVerifier::class,
+        };
+        $verifier = FrameworkConfig::service($app, $contract, $contract);
 
         if ($verifier instanceof ManagementBindingVerifier) {
             throw new TenantFailure('unsupported_capability');
@@ -138,6 +141,9 @@ final class LaravelRuntimeFactory
         }
 
         if (! $app->bound(FacetAccessFactory::class)) {
+            if ($verifier instanceof RuntimeConnectionVerifier) {
+                return $verifier;
+            }
             throw new TenantFailure('unsupported_capability');
         }
 
@@ -181,6 +187,16 @@ final class LaravelRuntimeFactory
                 return $this->inner->verify(LaravelRuntimeFactory::adaptVerificationInput($input, $this->accessFactory));
             }
         };
+    }
+
+    public static function connectionVerifier(ContainerContract $app): RuntimeConnectionVerifier
+    {
+        $verifier = self::runtimeVerifier($app);
+        if (! $verifier instanceof RuntimeConnectionVerifier) {
+            throw new TenantFailure('unsupported_capability');
+        }
+
+        return $verifier;
     }
 
     public static function adaptVerificationInput(BindingVerificationInput $input, FacetAccessFactory $accessFactory): BindingVerificationInput

@@ -204,6 +204,8 @@ it('selects runtime verifier and FacetAccessFactory together, preserves Resource
     $selectedLegacy = LaravelRuntimeFactory::runtimeVerifier($appLegacy);
     $selectedLegacy->verify($input);
     expect($seenAccessLegacy)->toBe($descriptor);
+    expect(static fn (): RuntimeConnectionVerifier => LaravelRuntimeFactory::connectionVerifier($appLegacy))
+        ->toThrow(TenantFailure::class, 'unsupported_capability');
 
     // 2. ManagementBindingVerifier bound to BindingVerifier::class is rejected fail-closed.
     $appMgmt = new Container;
@@ -254,6 +256,12 @@ it('selects runtime verifier and FacetAccessFactory together, preserves Resource
     $selectedRuntime->verifyConnection($input, $pdo);
     expect($seenVerifyAccess)->toBeInstanceOf(PhysicalAccess::class)
         ->and($seenConnAccess)->toBeInstanceOf(PhysicalAccess::class)
+        ->and($seenConn)->toBe($pdo);
+
+    $appLegacyConnection = new Container;
+    $appLegacyConnection->instance(RuntimeConnectionVerifier::class, $appRuntime->make(RuntimeBindingVerifier::class));
+    LaravelRuntimeFactory::connectionVerifier($appLegacyConnection)->verifyConnection($input, $pdo);
+    expect($seenConnAccess)->toBe($descriptor)
         ->and($seenConn)->toBe($pdo);
 
     // 4. Neutrality gate check on LaravelRuntimeFactory.

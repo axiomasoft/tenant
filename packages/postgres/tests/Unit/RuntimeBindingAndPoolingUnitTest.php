@@ -37,6 +37,7 @@ use Tenant\Postgres\Internal\Database\TemplateIntegrityVerifier;
 use Tenant\Postgres\Internal\Lifecycle\LifecycleJournal;
 use Tenant\Postgres\OperationKey;
 use Tenant\Postgres\OperationReceipt;
+use Tenant\Postgres\OperationRef;
 use Tenant\Postgres\PhysicalAccessFactory;
 use Tenant\Postgres\PostgresFactory;
 use Tenant\Postgres\RuntimePostgresBindingVerifier;
@@ -79,6 +80,7 @@ it('signs and verifies Ed25519 SignedRouteDescriptor and decouples ClusterRoute 
 
     $descriptor->assertTrusted($trustedKeys, 1500);
     expect($descriptor->matchesRoute(['host' => 'cell02.pg.internal', 'port' => 6432, 'database' => 'acc_demo']))->toBeTrue()
+        ->and($descriptor->matchesRoute(['host' => 'cell02.pg.internal', 'port' => '6432invalid', 'database' => 'acc_demo']))->toBeFalse()
         ->and($descriptor->matchesRoute(['host' => 'cell02.pg.internal', 'port' => 5432, 'database' => 'acc_demo']))->toBeFalse()
         ->and($descriptor->matchesRoute(['host' => 'cell01.pg.internal', 'port' => 6432, 'database' => 'acc_demo']))->toBeFalse();
 
@@ -270,7 +272,7 @@ it('executes zero central queries in RuntimePostgresBindingVerifier and rejects 
     $route = [
         'driver' => 'pgsql',
         'host' => 'cell02.pool.internal',
-        'port' => 6432,
+        'port' => '6432',
         'database' => 'acc_demo',
         'username' => 'runtime_role',
         'password' => 'secret',
@@ -296,6 +298,7 @@ it('executes zero central queries in RuntimePostgresBindingVerifier and rejects 
 
     expect($verified->ownerId)->toBe('tenant-postgres')
         ->and($verified->recoveryGeneration)->toBe('gen-1')
+        ->and($seenRoute['port'] ?? null)->toBe(6432)
         ->and($seenRoute['options'][PDO::ATTR_PERSISTENT] ?? null)->toBeFalse()
         ->and($rewrittenPdo->executed)->toBe(['SET search_path TO "public", "pg_temp"', 'RESET search_path']);
 
@@ -362,18 +365,26 @@ it('executes zero central queries in RuntimePostgresBindingVerifier and rejects 
         new BindingExpectation('pg:res-1', 'inc-1', 'rev-1'),
         $missingSignedRoute,
     )))->toThrow(BindingMismatch::class);
+
+    $seenRoute = null;
+    $badPort = (new PhysicalAccessFactory)->fromRoute([...$route, 'port' => '6432invalid'], ['signed_route' => $signed]);
+    expect(static fn (): VerifiedBinding => $verifier->verify(new BindingVerificationInput(
+        new BindingExpectation('pg:res-1', 'inc-1', 'rev-1'),
+        $badPort,
+    )))->toThrow(BindingMismatch::class)
+        ->and($seenRoute)->toBeNull();
 });
 
-it('refuses dropUnactivated when pg_prepared_xacts, pg_replication_slots, or pg_subscription are non-empty before issuing DROP', function (string $blockingCatalog): void {
+it('checks physical drop blockers and publishes anchorless compensation when absence is observed', function (string $physicalState): void {
     $sqlite = new PDO('sqlite::memory:');
     $sqlite->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
     $afterDropReached = false;
 
-    $conn = new class($sqlite, $blockingCatalog) extends SQLiteConnection
+    $conn = new class($sqlite, $physicalState) extends SQLiteConnection
     {
         private bool $fenceHeld = false;
 
-        public function __construct(PDO $pdo, private readonly string $blockingCatalog)
+        public function __construct(PDO $pdo, private readonly string $physicalState)
         {
             parent::__construct($pdo, ':memory:', '', ['driver' => 'pgsql', 'host' => '127.0.0.1', 'database' => 'central_db']);
         }
@@ -392,19 +403,19 @@ it('refuses dropUnactivated when pg_prepared_xacts, pg_replication_slots, or pg_
                 return (object) ['locked' => true];
             }
             if (str_contains($query, 'FROM pg_catalog.pg_database')) {
-                return (object) ['oid' => '16401', 'datistemplate' => false];
+                return $this->physicalState === 'absent' ? null : (object) ['oid' => '16401', 'datistemplate' => false];
             }
             if (str_contains($query, 'current_database()')) {
                 return (object) ['name' => 'central_db'];
             }
             if (str_contains($query, 'pg_catalog.pg_prepared_xacts')) {
-                return $this->blockingCatalog === 'pg_prepared_xacts' ? (object) ['present' => 1] : null;
+                return $this->physicalState === 'pg_prepared_xacts' ? (object) ['present' => 1] : null;
             }
             if (str_contains($query, 'pg_catalog.pg_replication_slots')) {
-                return $this->blockingCatalog === 'pg_replication_slots' ? (object) ['present' => 1] : null;
+                return $this->physicalState === 'pg_replication_slots' ? (object) ['present' => 1] : null;
             }
             if (str_contains($query, 'pg_catalog.pg_subscription')) {
-                return $this->blockingCatalog === 'pg_subscription' ? (object) ['present' => 1] : null;
+                return $this->physicalState === 'pg_subscription' ? (object) ['present' => 1] : null;
             }
 
             return parent::selectOne($query, $bindings, $useReadPdo);
@@ -511,16 +522,45 @@ it('refuses dropUnactivated when pg_prepared_xacts, pg_replication_slots, or pg_
         'status' => 'running',
     ]);
 
+    $admission = new Admission(static fn (string $purpose, string $target): bool => $target === 'pg:res-row-1');
     $journal = new LifecycleJournal(
         $conn,
         static function (object $row): void {},
-        checkpoint: static function (string $point) use (&$afterDropReached): void {
+        checkpoint: static function (string $point, object $op) use (&$afterDropReached, &$journal, $physicalState, $admission): void {
             if ($point === 'after-drop-unactivated') {
                 $afterDropReached = true;
             }
+            if ($point === 'before-drop-unactivated' && $physicalState === 'absent') {
+                $journal->cancel(new OperationRef($op->key_namespace, $op->id, $op->resource_ref, $op->incarnation), $admission);
+            }
         },
     );
-    $admission = new Admission(static fn (string $purpose, string $target): bool => $target === 'pg:res-row-1');
+
+    if ($physicalState === 'absent') {
+        $schema->create('tenant_pg_clusters', static function (Blueprint $table): void {
+            $table->string('id')->primary();
+            $table->integer('database_count');
+        });
+        $conn->table('tenant_pg_clusters')->insert(['id' => 'cluster-1', 'database_count' => 1]);
+        $schema->create('tenant_pg_lifecycle_outbox', static function (Blueprint $table): void {
+            $table->string('operation_id')->primary();
+            $table->string('resource_ref');
+            $table->string('incarnation');
+            $table->string('effect');
+            $table->integer('receipt_version');
+        });
+
+        $receipt = $journal->dropUnactivated('pg:res-row-1', 'inc-1', $claimKey, $admission);
+        $ref = new OperationRef($claimKey->namespace, $receipt->operationId, $receipt->resourceRef, $receipt->incarnation);
+        expect($receipt->status)->toBe('cancelled')
+            ->and($receipt->observedEffect)->toBe('dropped')
+            ->and($journal->query($ref, $admission))->toEqual($receipt)
+            ->and($journal->dropUnactivated('pg:res-row-1', 'inc-1', $claimKey, $admission))->toEqual($receipt)
+            ->and($conn->table('tenant_pg_clusters')->value('database_count'))->toBe(0)
+            ->and($afterDropReached)->toBeFalse();
+
+        return;
+    }
 
     expect(static fn (): OperationReceipt => $journal->dropUnactivated('pg:res-row-1', 'inc-1', $claimKey, $admission, '16401'))
         ->toThrow(ResourceQuarantined::class)
@@ -529,12 +569,13 @@ it('refuses dropUnactivated when pg_prepared_xacts, pg_replication_slots, or pg_
     'pg_prepared_xacts',
     'pg_replication_slots',
     'pg_subscription',
+    'absent',
 ]);
 
 it('resolves management port independently (5432 default vs 6432 runtime) in PostgresBindingVerifier', function (): void {
     $sqlite = new PDO('sqlite::memory:');
     $sqlite->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-    $conn = new SQLiteConnection($sqlite, ':memory:', '', ['driver' => 'pgsql', 'host' => '127.0.0.1', 'port' => 5432, 'database' => 'central']);
+    $conn = new SQLiteConnection($sqlite, ':memory:', '', ['driver' => 'pgsql', 'host' => '127.0.0.1', 'port' => '15432', 'database' => 'central']);
 
     $schema = $conn->getSchemaBuilder();
     $schema->create('tenant_pg_resources', static function (Blueprint $table): void {
@@ -658,9 +699,22 @@ it('resolves management port independently (5432 default vs 6432 runtime) in Pos
         ->and($capturedConnectRoute['port'] ?? null)->toBe(5432)
         ->and(array_key_exists('sslmode', $capturedConnectRoute))->toBeFalse()
         ->and($mockPgPdo->executed)->toBe(['SET search_path TO "public", "pg_temp"', 'RESET search_path']);
+
+    $sameHostRoute = [...$runtimeRoute, 'host' => '127.0.0.1'];
+    $catalogPortVerifier = new PostgresBindingVerifier(
+        catalog: $conn,
+        routeFor: static fn (): array => $sameHostRoute,
+        connector: static function (array $route) use (&$capturedConnectRoute, $mockPgPdo): PDO {
+            $capturedConnectRoute = $route;
+
+            return $mockPgPdo;
+        },
+    );
+    $catalogPortVerifier->verify(new BindingVerificationInput(new BindingExpectation('pg:r1', 'inc-1', 'rev-1'), new PhysicalAccess($sameHostRoute)));
+    expect($capturedConnectRoute['port'] ?? null)->toBe(15432);
 });
 
-it('fences the target DDL session in TemplateClonePostgreSQLManager when using a cluster management route', function (): void {
+it('fences the target DDL session in TemplateClonePostgreSQLManager when using a cluster management route', function (string $targetHost, string $targetDb): void {
     $catalogSqlite = new PDO('sqlite::memory:');
     $catalogSqlite->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
     $targetSqlite = new PDO('sqlite::memory:');
@@ -676,6 +730,8 @@ it('fences the target DDL session in TemplateClonePostgreSQLManager when using a
             public array $locks = [];
 
             public int $execCount = 0;
+
+            public bool $otherTargetActive = false;
 
             private ?PDO $wrappedPdo = null;
 
@@ -747,6 +803,9 @@ it('fences the target DDL session in TemplateClonePostgreSQLManager when using a
 
             public function selectOne($query, $bindings = [], $useReadPdo = true)
             {
+                if (str_contains($query, 'pid <> pg_backend_pid()')) {
+                    return (object) ['held' => $this->otherTargetActive];
+                }
                 if (str_contains($query, 'FROM pg_locks')) {
                     $key = (string) ($bindings[0] ?? '');
 
@@ -874,38 +933,48 @@ it('fences the target DDL session in TemplateClonePostgreSQLManager when using a
     $integrity = new TemplateIntegrityVerifier('pgsql', $serializer, new TemplateIntegrityLock, $trust, $resolver, $connFactory);
     $snapshot = new ResourceSnapshot('pg:1', 'inc:1', 1, $clusterUuid, 'acc_target_1');
 
-    // Happy path: target DDL session acquires both PhysicalFence and template lock on cell02 before CREATE DATABASE.
-    $targetHealthy = $makePgMock($targetSqlite, ['driver' => 'pgsql', 'host' => 'cell02', 'port' => 5432, 'database' => 'postgres']);
+    $targetRoute = ['driver' => 'pgsql', 'host' => $targetHost, 'port' => 5432, 'database' => $targetDb, 'username' => 'mgmt', 'password' => 'secret'];
+    $targetHealthy = $makePgMock($targetSqlite, $targetRoute);
     $cloner = new TemplateClonePostgreSQLManager(
         $catalog,
         $integrity,
         static function (): void {},
         static function (): void {},
         static function (): void {},
-        ['driver' => 'pgsql', 'host' => 'cell02', 'port' => 5432, 'database' => 'postgres', 'username' => 'mgmt', 'password' => 'secret'],
+        $targetRoute,
         static fn (): Connection => $targetHealthy,
     );
+    $physicalKey = $targetHost === 'cell01' ? 'tenant:physical-target:acc_target_1' : 'tenant:physical:acc_target_1';
     expect($cloner->createOrVerify($snapshot, 'tpl_gold'))->toBeTrue()
-        ->and($trace)->toContain('cell02:try_lock:tenant:physical:acc_target_1')
-        ->and($trace)->toContain('cell02:lock:tenant-template-integrity:'.$templateUuid)
-        ->and($trace)->toContain('cell02:unlock:tenant-template-integrity:'.$templateUuid)
-        ->and($trace)->toContain('cell02:unlock:tenant:physical:acc_target_1');
+        ->and($trace)->toContain($targetHost.':try_lock:'.$physicalKey)
+        ->and($trace)->toContain($targetHost.':try_lock:tenant-template-target:'.$templateUuid)
+        ->and($trace)->toContain($targetHost.':unlock:tenant-template-target:'.$templateUuid)
+        ->and($trace)->toContain($targetHost.':unlock:'.$physicalKey);
+
+    $catalog->otherTargetActive = true;
+    expect(static fn () => $catalog->transaction(static fn () => new TemplateIntegrityLock()->acquire($catalog, $templateUuid)))
+        ->toThrow(ResourceQuarantined::class);
+    $catalog->otherTargetActive = false;
 
     // Lost target fence prevents CREATE DATABASE with OperationUnknown.
-    $targetLostFence = $makePgMock($targetSqlite, ['driver' => 'pgsql', 'host' => 'cell02', 'port' => 5432, 'database' => 'postgres'], loseLockAfterAcquire: true);
+    $targetLostFence = $makePgMock($targetSqlite, $targetRoute, loseLockAfterAcquire: true);
     $clonerLostTarget = new TemplateClonePostgreSQLManager(
         $catalog,
         $integrity,
         static function (): void {},
         static function (): void {},
         static function (): void {},
-        ['driver' => 'pgsql', 'host' => 'cell02', 'port' => 5432, 'database' => 'postgres', 'username' => 'mgmt', 'password' => 'secret'],
+        $targetRoute,
         static fn (): Connection => $targetLostFence,
     );
     expect(static fn (): bool => $clonerLostTarget->createOrVerify($snapshot, 'tpl_gold'))
         ->toThrow(OperationUnknown::class)
         ->and($targetLostFence->execCount)->toBe(0);
-});
+})->with([
+    'separate server' => ['cell02', 'postgres'],
+    'same server and separate management database' => ['cell01', 'postgres'],
+    'same database and separate login' => ['cell01', 'central'],
+]);
 
 it('never executes raw SET search_path TO public in management paths', function (): void {
     $srcRoot = dirname(__DIR__, 2).'/src';

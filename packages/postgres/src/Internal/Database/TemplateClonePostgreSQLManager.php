@@ -10,10 +10,8 @@ use Illuminate\Database\Connection;
 use Illuminate\Database\Connectors\ConnectionFactory;
 use Packman\Attributes\Internal;
 use RuntimeException;
-use Tenant\Exceptions\OperationUnknown;
 use Tenant\Postgres\Data\Provisioning\ResourceSnapshot;
 use Tenant\Postgres\Internal\Recovery\PhysicalFence;
-use Throwable;
 
 /**
  * Golden-template clone mechanics on the caller's management connection.
@@ -53,69 +51,55 @@ final readonly class TemplateClonePostgreSQLManager
 
         $this->fence();
         $template = $this->integrity->assertCurrent($snapshot->templateVersion, $snapshot->clusterId);
-        $lockKey = 'tenant-template-integrity:'.DbRow::str($template, 'id');
-        // Hold the same upstream lock on the DDL session until verification completes.
-        $this->connection->select('SELECT pg_advisory_lock(hashtextextended(?, 0))', [$lockKey]);
-        try {
+        $templateId = DbRow::str($template, 'id');
+        $targetKey = TemplateIntegrityLock::targetKey($templateId);
+
+        return new PhysicalFence($this->connection)->runKey(TemplateIntegrityLock::catalogKey($templateId), function (Closure $catalogFence) use ($snapshot, $templateDatabase, $templateId, $targetKey): bool {
+            TemplateIntegrityLock::assertTargetIdle($this->connection, $targetKey);
             $template = $this->integrity->assertCurrent($snapshot->templateVersion, $snapshot->clusterId);
-            if (DbRow::str($template, 'db_name') !== $templateDatabase) {
+            if (DbRow::str($template, 'id') !== $templateId || DbRow::str($template, 'db_name') !== $templateDatabase) {
                 throw new RuntimeException('Template binding changed.');
             }
 
-            return $this->withTargetConnection(fn (Connection $target): bool => PhysicalFence::runTarget($target, $this->connection, $snapshot->databaseName, function (Closure $targetFence) use ($target, $snapshot, $templateDatabase, $lockKey): bool {
-                $holdsTargetTemplateLock = $target !== $this->connection && ! PhysicalFence::sameServer($target, $this->connection);
-                $targetPdo = $target->getPdo();
-                if ($holdsTargetTemplateLock) {
-                    $target->select('SELECT pg_advisory_lock(hashtextextended(?, 0))', [$lockKey]);
-                }
-
-                try {
-                    $assertBothFences = function () use ($targetFence, $target, $lockKey, $holdsTargetTemplateLock): void {
+            return $this->withTargetConnection(fn (Connection $target): bool => PhysicalFence::runTarget($target, $this->connection, $snapshot->databaseName, function (Closure $targetFence) use ($catalogFence, $target, $snapshot, $templateDatabase, $targetKey): bool {
+                $clone = function (Closure $templateFence) use ($catalogFence, $targetFence, $target, $snapshot, $templateDatabase, $targetKey): bool {
+                    TemplateIntegrityLock::assertTargetIdle($target, $targetKey);
+                    $assertFences = function () use ($catalogFence, $targetFence, $templateFence): void {
                         $this->fence();
-                        if (! PhysicalFence::isAdvisoryLockHeld($this->connection, $lockKey)) {
-                            throw new OperationUnknown('Catalog template lock lost; outcome unknown.');
-                        }
+                        $catalogFence();
                         $targetFence();
-                        if ($holdsTargetTemplateLock && ! PhysicalFence::isAdvisoryLockHeld($target, $lockKey)) {
-                            throw new OperationUnknown('Target template lock lost; outcome unknown.');
-                        }
+                        $templateFence();
                     };
+                    $targetPdo = $target->getPdo();
 
-                    $assertBothFences();
+                    $assertFences();
 
                     if ($this->databaseExists($target, $snapshot->databaseName)) {
                         $this->integrity->verifyAccount($snapshot);
                         ($this->verifyBinding)($snapshot);
-                        $assertBothFences();
+                        $assertFences();
 
                         return false;
                     }
 
                     // No automatic CREATE retry: a lost connection may conceal a committed DDL.
-                    $assertBothFences();
+                    $assertFences();
                     $targetPdo->exec('CREATE DATABASE '.PostgresIdentifier::quote($snapshot->databaseName).' TEMPLATE '.PostgresIdentifier::quote($templateDatabase).' STRATEGY WAL_LOG');
-                    $assertBothFences();
+                    $assertFences();
                     ($this->stampNewBinding)($snapshot);
-                    $assertBothFences();
+                    $assertFences();
                     $this->integrity->verifyAccount($snapshot);
                     ($this->verifyBinding)($snapshot);
-                    $assertBothFences();
+                    $assertFences();
 
                     return true;
-                } finally {
-                    if ($holdsTargetTemplateLock) {
-                        try {
-                            if ($target->getPdo() === $targetPdo) {
-                                $target->select('SELECT pg_advisory_unlock(hashtextextended(?, 0))', [$lockKey]);
-                            }
-                        } catch (Throwable) {
-                        }
-                    }
-                }
+                };
+
+                return $target === $this->connection
+                    ? $clone(static function (): void {})
+                    : new PhysicalFence($target)->runKey($targetKey, $clone);
             }));
-        } finally {
-            $this->connection->select('SELECT pg_advisory_unlock(hashtextextended(?, 0))', [$lockKey]);
-        }
+        });
     }
 
     /** @param Closure(): void $fence */

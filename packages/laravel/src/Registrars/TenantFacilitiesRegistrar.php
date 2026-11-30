@@ -28,8 +28,6 @@ use Packman\Attributes\Spi;
 use Packman\Attributes\SpiKind;
 use Packman\Foundation\Contracts\PackageRegistrar;
 use PDO;
-use Tenant\Contracts\Verification\RuntimeBindingVerifier;
-use Tenant\Contracts\Verification\RuntimeConnectionVerifier;
 use Tenant\Data\Verification\BindingVerificationInput;
 use Tenant\Exceptions\TenantFailure;
 use Tenant\Laravel\Configuration\TenantOptions;
@@ -113,37 +111,31 @@ final class TenantFacilitiesRegistrar implements PackageRegistrar
                         }
                     }
                     $expected = $owner->current()->context->binding ?? throw new TenantFailure('missing');
-                    $verifier = LaravelRuntimeFactory::runtimeVerifier($app);
+                    $verifier = LaravelRuntimeFactory::connectionVerifier($app);
                     $input = new BindingVerificationInput($expected, $descriptor);
 
-                    if ($verifier instanceof RuntimeConnectionVerifier) {
-                        $pdo = (new PostgresConnector)->connect([
-                            ...$effectiveConfig,
-                            'search_path' => $options->effectiveDatabaseSearchPath(),
-                        ]);
-                        try {
-                            if ($pdo->getAttribute(PDO::ATTR_PERSISTENT) !== false) {
-                                throw new TenantFailure('facility_configuration');
-                            }
-                            $verifier->verifyConnection($input, $pdo);
-                        } catch (Throwable $failure) {
-                            $pdo = null;
-                            throw $failure;
-                        }
-
-                        return $pdo;
+                    $port = array_key_exists('port', $effectiveConfig) ? $effectiveConfig['port'] : 5432;
+                    if ((! is_int($port) && (! is_string($port) || preg_match('/\A[0-9]+\z/D', $port) !== 1))
+                        || (int) $port < 1 || (int) $port > 65535) {
+                        throw new TenantFailure('facility_configuration');
                     }
 
-                    if ($verifier instanceof RuntimeBindingVerifier) {
-                        throw new TenantFailure('unsupported_capability');
-                    }
-
-                    $verifier->verify($input);
-
-                    return (new PostgresConnector)->connect([
+                    $pdo = (new PostgresConnector)->connect([
                         ...$effectiveConfig,
+                        'port' => (int) $port,
                         'search_path' => $options->effectiveDatabaseSearchPath(),
                     ]);
+                    try {
+                        if ($pdo->getAttribute(PDO::ATTR_PERSISTENT) !== false) {
+                            throw new TenantFailure('facility_configuration');
+                        }
+                        $verifier->verifyConnection($input, $pdo);
+                    } catch (Throwable $failure) {
+                        $pdo = null;
+                        throw $failure;
+                    }
+
+                    return $pdo;
                 }, $database, $prefix, $effectiveConfig, $guard);
             });
         }

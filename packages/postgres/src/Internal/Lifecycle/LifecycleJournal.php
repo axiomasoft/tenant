@@ -84,8 +84,8 @@ final readonly class LifecycleJournal
     public function query(OperationRef $ref, Admission $admission): OperationReceipt
     {
         $r = $this->referenced($ref, $admission, 'query');
-        $this->history();
         $kind = DbRow::str($r, 'kind');
+        $this->assertOperationHistory($r);
         $status = DbRow::str($r, 'status');
         $this->resource($r, allowDeleted: in_array($kind, ['delete', 'drop_unactivated'], true) && in_array($status, ['succeeded', 'cancelled'], true));
         if ($kind === 'export' && $status === 'succeeded') {
@@ -131,11 +131,17 @@ final readonly class LifecycleJournal
         $compKeyHash = hash('sha256', "tenant:drop_unactivated:v1\0".$claimKey->storageKey()."\0".$resourceRef."\0".$incarnation);
         $existingOp = $this->table()->where('key_hash', $compKeyHash)->first();
 
+        if ($existingOp !== null && DbRow::str($existingOp, 'status') === 'cancelled' && DbRow::str($existingOp, 'observed_effect') === 'none') {
+            $this->resource($existingOp);
+
+            return $this->receipt($existingOp);
+        }
+
         if (DbRow::raw($initialResource, 'deleted_at') !== null || DbRow::str($initialResource, 'status') === 'deleted') {
             if ($this->database($databaseName, $clusterId) !== null) {
                 throw new ClaimUnavailable('Refusing compensation retry against a reused database name.');
             }
-            if ($existingOp !== null && DbRow::str($existingOp, 'status') === 'succeeded') {
+            if ($existingOp !== null && in_array(DbRow::str($existingOp, 'status'), ['succeeded', 'cancelled'], true)) {
                 $recordedOid = DbRow::optStr($existingOp, 'database_oid');
                 if ($expectedDatabaseOid !== null && $recordedOid !== null && $recordedOid !== $expectedDatabaseOid) {
                     throw new ClaimUnavailable('Original database OID differs on compensation retry.');
@@ -213,8 +219,10 @@ final readonly class LifecycleJournal
                         if ($expectedDatabaseOid !== null && $liveOid !== $expectedDatabaseOid) {
                             throw new ClaimUnavailable('Physical database OID does not match original unactivated database.');
                         }
-                        $this->assertClusterDatabaseSafe($target, $databaseName, $liveOid);
-                        $this->verifyTargetMarker($clusterId, $databaseName, $resourceRef, $incarnation, $generation ?? $initialGeneration);
+                        if ($expectedDatabaseOid !== null) {
+                            $this->assertClusterDatabaseSafe($target, $databaseName, $expectedDatabaseOid);
+                            $this->verifyTargetMarker($clusterId, $databaseName, $resourceRef, $incarnation, $generation ?? $initialGeneration);
+                        }
                     }
 
                     /** @var array{opId: string, done: ?OperationReceipt, generation: string} $claimed */
@@ -249,7 +257,7 @@ final readonly class LifecycleJournal
                             if ($liveDb !== null) {
                                 throw new ClaimUnavailable('Refusing compensation retry against a reused database name.');
                             }
-                            if ($existingOp !== null && DbRow::str($existingOp, 'status') === 'succeeded') {
+                            if ($existingOp !== null && in_array(DbRow::str($existingOp, 'status'), ['succeeded', 'cancelled'], true)) {
                                 $recordedOid = DbRow::optStr($existingOp, 'database_oid');
                                 if ($expectedDatabaseOid !== null && $recordedOid !== null && $recordedOid !== $expectedDatabaseOid) {
                                     throw new ClaimUnavailable('Original database OID differs on compensation retry.');
@@ -263,6 +271,14 @@ final readonly class LifecycleJournal
                             }
 
                             throw new ContextUnavailable;
+                        }
+
+                        if ($existingOp !== null && DbRow::str($existingOp, 'status') === 'cancelled' && DbRow::str($existingOp, 'observed_effect') === 'none') {
+                            return [
+                                'opId' => DbRow::str($existingOp, 'id'),
+                                'done' => $this->receipt($existingOp),
+                                'generation' => DbRow::str($resource, 'recovery_generation'),
+                            ];
                         }
 
                         $provision = $this->connection->table('tenant_pg_provision_attempts')
@@ -308,31 +324,27 @@ final readonly class LifecycleJournal
                             throw new ResourceQuarantined('Activated or non-provisioning database cannot be dropped via unactivated compensation.');
                         }
 
-                        if ($existingOp !== null) {
-                            $recordedOid = DbRow::optStr($existingOp, 'database_oid');
-                            if ($recordedOid !== null) {
-                                if ($expectedDatabaseOid !== null && $expectedDatabaseOid !== $recordedOid) {
-                                    throw new ClaimUnavailable('Original database OID differs on compensation retry.');
-                                }
-                                if ($liveOid !== null && $liveOid !== $recordedOid) {
-                                    throw new ClaimUnavailable('Original database OID changed; refusing reused database name.');
-                                }
-                            } elseif ($liveOid === null && $expectedDatabaseOid !== null) {
-                                throw new ClaimUnavailable('Expected physical database missing.');
-                            }
+                        if ($liveOid !== null && $expectedDatabaseOid === null) {
+                            throw new ClaimUnavailable('Supply the independently retained original database OID before compensation.');
+                        }
 
+                        $recordedOid = $existingOp === null ? null : DbRow::optStr($existingOp, 'database_oid');
+                        if ($expectedDatabaseOid !== null && $recordedOid !== null && $expectedDatabaseOid !== $recordedOid) {
+                            throw new ClaimUnavailable('Original database OID differs on compensation retry.');
+                        }
+                        if ($liveOid === null && $expectedDatabaseOid !== null && $recordedOid === null) {
+                            throw new ClaimUnavailable('Expected physical database missing.');
+                        }
+
+                        if ($existingOp !== null) {
                             $opId = DbRow::str($existingOp, 'id');
                             $this->table()->where('id', $opId)->update([
                                 'status' => 'running',
                                 'attempt_generation' => DbRow::int($existingOp, 'attempt_generation') + 1,
                                 'receipt_version' => DbRow::int($existingOp, 'receipt_version') + 1,
-                                'database_oid' => $liveOid ?? $recordedOid,
+                                'database_oid' => $expectedDatabaseOid ?? $recordedOid,
                             ]);
                         } else {
-                            if ($liveOid === null && $expectedDatabaseOid !== null) {
-                                throw new ClaimUnavailable('Expected physical database missing.');
-                            }
-
                             $opId = (string) Str::uuid7();
                             $effectiveGeneration = $generation ?? $resourceGeneration;
                             $inputDigest = CanonicalIntent::digest([
@@ -375,7 +387,7 @@ final readonly class LifecycleJournal
                                 'manifest' => null,
                                 'backend_pid' => null,
                                 'backend_start' => null,
-                                'database_oid' => $liveOid,
+                                'database_oid' => $expectedDatabaseOid,
                             ];
 
                             if ($this->anchor !== null) {
@@ -443,29 +455,49 @@ final readonly class LifecycleJournal
                         }
 
                         if ($liveOid !== null) {
-                            $this->assertSafeToDropUnactivated($target, $databaseName, $liveOid, $resourceRef, $incarnation);
+                            if (DbRow::bool($this->find($opId), 'cancel_requested')) {
+                                return $this->publishUnactivatedDrop($opId, $resourceRef, $incarnation, $claimKey, dropped: false);
+                            }
+
+                            $originalOid = $expectedDatabaseOid ?? throw new ClaimUnavailable('Original database OID is required for DROP.');
+                            $this->assertSafeToDropUnactivated($target, $databaseName, $originalOid, $resourceRef, $incarnation);
                             $this->verifyTargetMarker($clusterId, $databaseName, $resourceRef, $incarnation, $claimed['generation']);
 
+                            $backend = $target->selectOne('SELECT pid, backend_start::text AS started FROM pg_stat_activity WHERE pid = pg_backend_pid()');
+                            if (! is_object($backend)) {
+                                throw new ClaimUnavailable('Backend identity unavailable.');
+                            }
                             $now = $this->databaseOn($target, $databaseName);
                             $nowOid = $now === null ? null : DbRow::raw($now, 'oid');
                             if ($now === null
                                 || (! is_int($nowOid) && ! is_string($nowOid))
-                                || (string) $nowOid !== $liveOid
-                                || ($expectedDatabaseOid !== null && (string) $nowOid !== $expectedDatabaseOid)) {
+                                || (string) $nowOid !== $originalOid) {
                                 throw new ClaimUnavailable('Original database changed before DROP.');
                             }
 
                             $targetPdo = $target->getPdo();
                             $assertBothFences();
+                            // Reserve submission against cancelIntent before sending nontransactional DDL.
+                            $submitted = $this->table()->where('id', $opId)->where('status', 'running')->where('cancel_requested', false)->update([
+                                'backend_pid' => DbRow::raw($backend, 'pid'),
+                                'backend_start' => DbRow::str($backend, 'started'),
+                            ]);
+                            if ($submitted !== 1) {
+                                if (! DbRow::bool($this->find($opId), 'cancel_requested')) {
+                                    throw new ClaimUnavailable('Unactivated drop attempt changed before submission.');
+                                }
+
+                                return $this->publishUnactivatedDrop($opId, $resourceRef, $incarnation, $claimKey, dropped: false);
+                            }
                             $targetPdo->exec('DROP DATABASE '.PostgresIdentifier::quote($databaseName).' WITH (FORCE)');
                             $this->checkpoint('after-drop-unactivated', $opRow);
                             $assertBothFences();
-                            if ($this->databaseOn($target, $databaseName) !== null) {
-                                throw new ClaimUnavailable('DROP has not been observed.');
-                            }
+                        }
+                        if ($this->databaseOn($target, $databaseName) !== null) {
+                            throw new ClaimUnavailable('Database absence has not been observed.');
                         }
 
-                        return $this->publishUnactivatedDrop($opId, $resourceRef, $incarnation, $claimKey);
+                        return $this->publishUnactivatedDrop($opId, $resourceRef, $incarnation, $claimKey, dropped: true);
                     } catch (Throwable $e) {
                         try {
                             $this->markUnactivatedDropUnknown($opId);
@@ -497,7 +529,7 @@ final readonly class LifecycleJournal
     {
         $row = $this->referenced($ref, $admission, 'cancel');
         $rowId = DbRow::str($row, 'id');
-        $this->history();
+        $this->assertOperationHistory($row);
 
         return $this->connection->transaction(function () use ($rowId): OperationReceipt {
             $r = $this->table()->where('id', $rowId)->lockForUpdate()->first();
@@ -814,13 +846,13 @@ final readonly class LifecycleJournal
         });
     }
 
-    private function publishUnactivatedDrop(string $opId, string $resourceRef, string $incarnation, OperationKey $claimKey): OperationReceipt
+    private function publishUnactivatedDrop(string $opId, string $resourceRef, string $incarnation, OperationKey $claimKey, bool $dropped): OperationReceipt
     {
         if ($this->anchor !== null) {
             $this->history();
         }
 
-        return $this->connection->transaction(function () use ($opId, $resourceRef, $incarnation, $claimKey): OperationReceipt {
+        return $this->connection->transaction(function () use ($opId, $resourceRef, $incarnation, $claimKey, $dropped): OperationReceipt {
             $current = $this->table()->where('id', $opId)->lockForUpdate()->first();
             if ($current === null
                 || DbRow::str($current, 'kind') !== 'drop_unactivated'
@@ -855,9 +887,10 @@ final readonly class LifecycleJournal
             }
 
             $receiptVersion = DbRow::int($current, 'receipt_version') + 1;
+            $effect = $dropped ? 'dropped' : 'none';
             $this->table()->where('id', $opId)->update([
-                'status' => 'succeeded',
-                'observed_effect' => 'dropped',
+                'status' => DbRow::bool($current, 'cancel_requested') ? 'cancelled' : 'succeeded',
+                'observed_effect' => $effect,
                 'receipt_version' => $receiptVersion,
             ]);
 
@@ -867,22 +900,24 @@ final readonly class LifecycleJournal
                 ->where('status', 'deleting')
                 ->where('capacity_released', false)
                 ->whereNull('deleted_at')
-                ->update([
+                ->update($dropped ? [
                     'status' => 'deleted',
                     'deleted_at' => new DateTimeImmutable,
                     'capacity_released' => true,
-                ]);
+                ] : ['status' => 'quarantined']);
             if ($updated !== 1) {
                 throw new ClaimUnavailable('Resource changed before publication.');
             }
 
-            $this->releaseDatabaseCapacity($resource);
+            if ($dropped) {
+                $this->releaseDatabaseCapacity($resource);
+            }
 
             $this->connection->table('tenant_pg_lifecycle_outbox')->insert([
                 'operation_id' => $opId,
                 'resource_ref' => $resourceRef,
                 'incarnation' => $incarnation,
-                'effect' => 'dropped',
+                'effect' => $effect,
                 'receipt_version' => $receiptVersion,
             ]);
 
@@ -1177,6 +1212,13 @@ final readonly class LifecycleJournal
     private function history(): string
     {
         return AnchorHistory::assertCurrent($this->connection, $this->recoveryAnchor());
+    }
+
+    private function assertOperationHistory(object $row): void
+    {
+        if ($this->anchor !== null || DbRow::str($row, 'kind') !== 'drop_unactivated') {
+            $this->history();
+        }
     }
 
     private function table(): Builder

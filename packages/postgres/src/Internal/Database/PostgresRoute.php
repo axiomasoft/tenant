@@ -12,6 +12,17 @@ use PDO;
 #[Internal]
 final class PostgresRoute
 {
+    public static function normalizePort(mixed $port): ?int
+    {
+        if (! is_int($port) && (! is_string($port) || preg_match('/\A[0-9]+\z/D', $port) !== 1)) {
+            return null;
+        }
+
+        $port = (int) $port;
+
+        return $port >= 1 && $port <= 65535 ? $port : null;
+    }
+
     /** @param array<string, mixed> $route */
     public static function isDirect(array $route): bool
     {

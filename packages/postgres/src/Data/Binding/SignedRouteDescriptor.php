@@ -7,6 +7,7 @@ namespace Tenant\Postgres\Data\Binding;
 use InvalidArgumentException;
 use Packman\Attributes\Api;
 use Tenant\Postgres\Exceptions\Provisioning\TemplateIntegrityException;
+use Tenant\Postgres\Internal\Database\PostgresRoute;
 
 use function base64_decode;
 use function base64_encode;
@@ -227,17 +228,11 @@ final readonly class SignedRouteDescriptor
     /** @param array<string, mixed> $route */
     public function matchesRoute(array $route): bool
     {
-        $routeHost = $route['host'] ?? null;
-        $routeDatabase = $route['database'] ?? null;
-        $routePort = $route['port'] ?? 5432;
+        $routePort = array_key_exists('port', $route) ? $route['port'] : 5432;
 
-        if (! is_string($routeHost) || ! is_string($routeDatabase) || (! is_int($routePort) && ! is_string($routePort))) {
-            return false;
-        }
-
-        return $routeHost === $this->host
-            && $routeDatabase === $this->database
-            && (int) $routePort === $this->port;
+        return ($route['host'] ?? null) === $this->host
+            && ($route['database'] ?? null) === $this->database
+            && PostgresRoute::normalizePort($routePort) === $this->port;
     }
 
     /** @return array<string, mixed> */

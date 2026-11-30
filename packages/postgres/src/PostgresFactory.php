@@ -166,22 +166,19 @@ final class PostgresFactory
 
         return static function (object $resource) use ($management, $hostRoute, $clusters): array {
             $route = PostgresRoute::enforceNonPersistent($hostRoute($resource));
-            $routePort = $route['port'] ?? 5432;
+            $routePort = PostgresRoute::normalizePort(array_key_exists('port', $route) ? $route['port'] : 5432);
             $routeHost = $route['host'] ?? null;
             if (! PostgresRoute::isDirect($route)
                 || ($route['database'] ?? null) !== DbRow::str($resource, 'database_name')
-                || (! is_int($routePort) && (! is_string($routePort) || preg_match('/\A[0-9]+\z/D', $routePort) !== 1))
-                || (int) $routePort < 1
-                || (int) $routePort > 65535) {
+                || $routePort === null) {
                 throw new RuntimeException('Unsupported owner route: route must be a direct non-persistent database endpoint.');
             }
 
             if ($clusters !== null) {
                 $expected = $clusters->runtimeRouteFor($resource);
-                $expectedPort = $expected['port'] ?? 5432;
-                if ((! is_int($expectedPort) && (! is_string($expectedPort) || preg_match('/\A[0-9]+\z/D', $expectedPort) !== 1))
-                    || $routeHost !== ($expected['host'] ?? null)
-                    || (int) $routePort !== (int) $expectedPort
+                $expectedPort = PostgresRoute::normalizePort($expected['port'] ?? 5432);
+                if ($routeHost !== ($expected['host'] ?? null)
+                    || $routePort !== $expectedPort
                     || $route['database'] !== ($expected['database'] ?? null)) {
                     throw new RuntimeException('Unsupported owner route: runtime route does not match cluster catalog.');
                 }

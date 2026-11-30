@@ -42,6 +42,7 @@ use Tenant\Postgres\Internal\Database\SchemaCatalogueSerializer;
 use Tenant\Postgres\Internal\Database\TemplateClonePostgreSQLManager;
 use Tenant\Postgres\Internal\Database\TemplateIntegrityLock;
 use Tenant\Postgres\Internal\Database\TemplateIntegrityVerifier;
+use Tenant\Postgres\Internal\Lifecycle\LifecycleJournal;
 use Tenant\Postgres\Internal\Pool\PendingPool;
 use Tenant\Postgres\OperationKey;
 use Tenant\Postgres\OperationReceipt;
@@ -466,6 +467,7 @@ it('drops unactivated databases without an archive using PhysicalFence and WITH 
         $allocReceipt2 = $pool->allocate($intent2, $key2, $allow);
         $row2 = $catalog->table('tenant_pg_resources')->where('resource_ref', $allocReceipt2->resourceRef)->first();
         $unactivatedDb2 = DbRow::str($row2, 'database_name');
+        $oid2 = (string) DbRow::raw($catalog->selectOne('SELECT oid FROM pg_database WHERE datname = ?', [$unactivatedDb2]), 'oid');
 
         expect(fn (): OperationReceipt => $owner->dropUnactivated($allocReceipt2->resourceRef, 'wrong-incarnation', $key2, $allow))
             ->toThrow(StaleIncarnation::class);
@@ -487,7 +489,7 @@ it('drops unactivated databases without an archive using PhysicalFence and WITH 
         expect(fn (): OperationReceipt => $owner->claim($intent2, $key2, $allow))
             ->toThrow(ResourceQuarantined::class);
 
-        // Insert 'unknown' lifecycle row simulating crash between DROP DATABASE and completion publication, then resume.
+        // Resume after a crash with the original physical database still present.
         $compKeyHash = hash('sha256', "tenant:drop_unactivated:v1\0".$key2->storageKey()."\0".$allocReceipt2->resourceRef."\0".$allocReceipt2->incarnation);
         $unknownOpId = (string) Str::uuid7();
         $digest2 = hash('sha256', 'unknown-resume');
@@ -511,10 +513,12 @@ it('drops unactivated databases without an archive using PhysicalFence and WITH 
             'receipt_version' => 1,
             'observed_effect' => 'pending_compensation',
             'cancel_requested' => false,
-            'database_oid' => (string) DbRow::raw($catalog->selectOne('SELECT oid FROM pg_database WHERE datname = ?', [$unactivatedDb2]), 'oid'),
+            'database_oid' => $oid2,
         ]);
 
-        $resumedReceipt = $owner->dropUnactivated($allocReceipt2->resourceRef, $allocReceipt2->incarnation, $key2, $allow);
+        expect(fn (): OperationReceipt => $owner->dropUnactivated($allocReceipt2->resourceRef, $allocReceipt2->incarnation, $key2, $allow))
+            ->toThrow(ContextUnavailable::class);
+        $resumedReceipt = $owner->dropUnactivated($allocReceipt2->resourceRef, $allocReceipt2->incarnation, $key2, $allow, $oid2);
         expect($resumedReceipt->status)->toBe('succeeded')
             ->and($resumedReceipt->operationId)->toBe($unknownOpId)
             ->and($catalog->selectOne('SELECT 1 FROM pg_database WHERE datname = ?', [$unactivatedDb2]))->toBeNull()
@@ -533,7 +537,7 @@ it('drops unactivated databases without an archive using PhysicalFence and WITH 
     }
 });
 
-it('requires independent tenant_binding proof before dropUnactivated and atomically closes accepted provision attempts', function (): void {
+it('requires original physical identity, queries anchorless compensation, and preserves cancellation effects', function (): void {
     $env = setupProvisioningCluster(capacity: 3, lockTemplate: true);
     $suffix = bin2hex(random_bytes(4));
     $dbCounter = 0;
@@ -566,7 +570,6 @@ it('requires independent tenant_binding proof before dropUnactivated and atomica
             $databaseNameFor,
             $env['runtimeRole'],
             $env['templateMarker'],
-            anchor: $anchor,
         );
 
         $factory = new ConnectionFactory(new Container);
@@ -590,16 +593,18 @@ it('requires independent tenant_binding proof before dropUnactivated and atomica
         $pool = new PendingPool($catalog, $integrity, $journal, $clonerFactory, $verifySnapshot, $databaseNameFor, $anchor);
         $allow = new Admission(static fn (): bool => true);
 
-        // 1. Replace physical DB before first compensation: refused both without and with replacement OID.
+        // A clone with the original marker must fail both without an OID and with the retained original OID.
         $key1 = new OperationKey('saga', 'r2-replaced-1');
         $intent1 = new ProvisionIntent('host:r2-replaced-1', $env['clusterIds'][0], $env['templateId'], 1, $env['manifestHash'], []);
         $alloc1 = $pool->allocate($intent1, $key1, $allow);
         $row1 = $catalog->table('tenant_pg_resources')->where('resource_ref', $alloc1->resourceRef)->first();
         $db1 = DbRow::str($row1, 'database_name');
 
-        $catalog->getPdo()->exec('DROP DATABASE "'.$db1.'" WITH (FORCE)');
-        $catalog->getPdo()->exec('CREATE DATABASE "'.$db1.'"');
-        $replacementOid = (string) DbRow::raw($catalog->selectOne('SELECT oid FROM pg_database WHERE datname = ?', [$db1]), 'oid');
+        $originalOid = (string) DbRow::raw($catalog->selectOne('SELECT oid FROM pg_database WHERE datname = ?', [$db1]), 'oid');
+        $originalName = 'tenant_saga_r2_original_'.$suffix.'_test';
+        ($env['trackDatabase'])($originalName);
+        $catalog->getPdo()->exec('ALTER DATABASE "'.$db1.'" RENAME TO "'.$originalName.'"');
+        $catalog->getPdo()->exec('CREATE DATABASE "'.$db1.'" TEMPLATE "'.$originalName.'" STRATEGY WAL_LOG');
 
         try {
             $owner->dropUnactivated($alloc1->resourceRef, $alloc1->incarnation, $key1, $allow);
@@ -608,23 +613,25 @@ it('requires independent tenant_binding proof before dropUnactivated and atomica
             expect($failure->getPrevious())->toBeInstanceOf(ClaimUnavailable::class);
         }
         try {
-            $owner->dropUnactivated($alloc1->resourceRef, $alloc1->incarnation, $key1, $allow, $replacementOid);
-            $this->fail('Expected ContextUnavailable wrapping ClaimUnavailable when replacement DB lacks matching tenant_binding.');
+            $owner->dropUnactivated($alloc1->resourceRef, $alloc1->incarnation, $key1, $allow, $originalOid);
+            $this->fail('Expected ContextUnavailable wrapping ClaimUnavailable when a clone has a different OID.');
         } catch (ContextUnavailable $failure) {
             expect($failure->getPrevious())->toBeInstanceOf(ClaimUnavailable::class);
         }
         expect($catalog->selectOne('SELECT 1 FROM pg_database WHERE datname = ?', [$db1]))->not->toBeNull();
         $catalog->getPdo()->exec('DROP DATABASE "'.$db1.'" WITH (FORCE)');
 
-        // 2. Genuine stamped DB drops cleanly even when expectedDatabaseOid is omitted (null).
-        $key2 = new OperationKey('saga', 'r2-marker-only-2');
-        $intent2 = new ProvisionIntent('host:r2-marker-only-2', $env['clusterIds'][0], $env['templateId'], 1, $env['manifestHash'], []);
+        $key2 = new OperationKey('saga', 'r2-original-2');
+        $intent2 = new ProvisionIntent('host:r2-original-2', $env['clusterIds'][0], $env['templateId'], 1, $env['manifestHash'], []);
         $alloc2 = $pool->allocate($intent2, $key2, $allow);
         $row2 = $catalog->table('tenant_pg_resources')->where('resource_ref', $alloc2->resourceRef)->first();
         $db2 = DbRow::str($row2, 'database_name');
+        $expectedOid2 = (string) DbRow::raw($catalog->selectOne('SELECT oid FROM pg_database WHERE datname = ?', [$db2]), 'oid');
 
-        $dropNoOidReceipt = $owner->dropUnactivated($alloc2->resourceRef, $alloc2->incarnation, $key2, $allow);
-        expect($dropNoOidReceipt->status)->toBe('succeeded')
+        $dropReceipt = $owner->dropUnactivated($alloc2->resourceRef, $alloc2->incarnation, $key2, $allow, $expectedOid2);
+        $dropRef = new OperationRef($key2->namespace, $dropReceipt->operationId, $dropReceipt->resourceRef, $dropReceipt->incarnation);
+        expect($dropReceipt->status)->toBe('succeeded')
+            ->and($owner->queryOperation($dropRef, $allow))->toEqual($dropReceipt)
             ->and($catalog->selectOne('SELECT 1 FROM pg_database WHERE datname = ?', [$db2]))->toBeNull()
             ->and(DbRow::int($catalog->table('tenant_pg_clusters')->where('id', $env['clusterIds'][0])->first(), 'database_count'))->toBe(1);
 
@@ -677,6 +684,26 @@ it('requires independent tenant_binding proof before dropUnactivated and atomica
             ),
         ))->toThrow(ClaimUnavailable::class);
         expect($catalog->selectOne('SELECT 1 FROM pg_database WHERE datname = ?', [$delayedDb3]))->toBeNull();
+
+        foreach (['before-drop-unactivated' => 'none', 'after-drop-unactivated' => 'dropped'] as $cancelAt => $effect) {
+            $key = new OperationKey('saga', 'cancel-'.$cancelAt);
+            $intent = new ProvisionIntent('host:cancel-'.$cancelAt, $env['clusterIds'][0], $env['templateId'], 1, $env['manifestHash'], []);
+            $allocated = $pool->allocate($intent, $key, $allow);
+            $db = $catalog->table('tenant_pg_resources')->where('resource_ref', $allocated->resourceRef)->value('database_name');
+            $oid = (string) DbRow::raw($catalog->selectOne('SELECT oid FROM pg_database WHERE datname = ?', [$db]), 'oid');
+            $compensation = new LifecycleJournal($catalog, static function (): void {}, checkpoint: static function (string $point, object $op) use ($owner, $allow, $cancelAt): void {
+                if ($point === $cancelAt) {
+                    $owner->cancelIntent(new OperationRef(DbRow::str($op, 'key_namespace'), DbRow::str($op, 'id'), DbRow::str($op, 'resource_ref'), DbRow::str($op, 'incarnation')), $allow);
+                }
+            });
+            $receipt = $compensation->dropUnactivated($allocated->resourceRef, $allocated->incarnation, $key, $allow, $oid);
+            $ref = new OperationRef($key->namespace, $receipt->operationId, $receipt->resourceRef, $receipt->incarnation);
+            expect($receipt->status)->toBe('cancelled')
+                ->and($receipt->observedEffect)->toBe($effect)
+                ->and($owner->queryOperation($ref, $allow))->toEqual($receipt)
+                ->and($owner->dropUnactivated($allocated->resourceRef, $allocated->incarnation, $key, $allow, $oid))->toEqual($receipt)
+                ->and($catalog->selectOne('SELECT 1 FROM pg_database WHERE datname = ?', [$db]) === null)->toBe($effect === 'dropped');
+        }
     } finally {
         ($env['cleanup'])();
     }
