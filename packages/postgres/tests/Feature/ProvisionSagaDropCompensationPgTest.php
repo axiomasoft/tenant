@@ -44,6 +44,7 @@ use Tenant\Postgres\Internal\Database\TemplateIntegrityLock;
 use Tenant\Postgres\Internal\Database\TemplateIntegrityVerifier;
 use Tenant\Postgres\Internal\Pool\PendingPool;
 use Tenant\Postgres\OperationKey;
+use Tenant\Postgres\OperationReceipt;
 use Tenant\Postgres\OperationRef;
 use Tenant\Postgres\PostgresFactory;
 use Tenant\Postgres\ProvisionIntent;
@@ -282,7 +283,7 @@ it('locks template database with ALLOW_CONNECTIONS=true, denies runtime role, an
             ->and((bool) ($row->datistemplate ?? false))->toBeTrue()
             ->and((bool) ($row->datallowconn ?? false))->toBeTrue();
 
-        expect(fn () => new PDO(
+        expect(fn (): PDO => new PDO(
             sprintf('pgsql:host=%s;port=%d;dbname=%s', $identity->host, $identity->port, $env['templateDatabase']),
             $env['runtimeRole'],
             $env['runtimePassword'],
@@ -378,7 +379,6 @@ it('drops unactivated databases without an archive using PhysicalFence and WITH 
             $databaseNameFor,
             $env['runtimeRole'],
             $env['templateMarker'],
-            archives: null,
             anchor: $anchor,
         );
 
@@ -439,7 +439,7 @@ it('drops unactivated databases without an archive using PhysicalFence and WITH 
             ->and(DbRow::bool($row1After, 'capacity_released'))->toBeTrue();
 
         // Lingering idle connection was forcibly disconnected by WITH (FORCE).
-        expect(static fn () => $idlePdo->query('SELECT 1'))->toThrow(PDOException::class);
+        expect(static fn (): PDOStatement|false => $idlePdo->query('SELECT 1'))->toThrow(PDOException::class);
         $idlePdo = null;
 
         // Idempotent retry returns the same succeeded operation receipt without decrementing capacity again.
@@ -467,7 +467,7 @@ it('drops unactivated databases without an archive using PhysicalFence and WITH 
         $row2 = $catalog->table('tenant_pg_resources')->where('resource_ref', $allocReceipt2->resourceRef)->first();
         $unactivatedDb2 = DbRow::str($row2, 'database_name');
 
-        expect(fn () => $owner->dropUnactivated($allocReceipt2->resourceRef, 'wrong-incarnation', $key2, $allow))
+        expect(fn (): OperationReceipt => $owner->dropUnactivated($allocReceipt2->resourceRef, 'wrong-incarnation', $key2, $allow))
             ->toThrow(StaleIncarnation::class);
         try {
             $owner->dropUnactivated($allocReceipt2->resourceRef, $allocReceipt2->incarnation, $key2, $allow, '99999999');
@@ -484,7 +484,7 @@ it('drops unactivated databases without an archive using PhysicalFence and WITH 
 
         // Simulate concurrent drop-vs-claim race: once 'deleting' is persisted, ClaimReceiptStore refuses to activate.
         $catalog->table('tenant_pg_resources')->where('resource_ref', $allocReceipt2->resourceRef)->update(['status' => 'deleting']);
-        expect(fn () => $owner->claim($intent2, $key2, $allow))
+        expect(fn (): OperationReceipt => $owner->claim($intent2, $key2, $allow))
             ->toThrow(ResourceQuarantined::class);
 
         // Insert 'unknown' lifecycle row simulating crash between DROP DATABASE and completion publication, then resume.
@@ -526,8 +526,157 @@ it('drops unactivated databases without an archive using PhysicalFence and WITH 
         $activatedReceipt = $owner->claim($intent3, $key3, $allow);
         expect($activatedReceipt->status)->toBe('succeeded');
 
-        expect(fn () => $owner->dropUnactivated($activatedReceipt->resourceRef, $activatedReceipt->incarnation, $key3, $allow))
+        expect(fn (): OperationReceipt => $owner->dropUnactivated($activatedReceipt->resourceRef, $activatedReceipt->incarnation, $key3, $allow))
             ->toThrow(ResourceQuarantined::class);
+    } finally {
+        ($env['cleanup'])();
+    }
+});
+
+it('requires independent tenant_binding proof before dropUnactivated and atomically closes accepted provision attempts', function (): void {
+    $env = setupProvisioningCluster(capacity: 3, lockTemplate: true);
+    $suffix = bin2hex(random_bytes(4));
+    $dbCounter = 0;
+
+    try {
+        $catalog = $env['connection'];
+        $anchor = makeStatelessAnchor();
+
+        $runtimeRoute = static fn (object $r): array => [
+            'driver' => 'pgsql',
+            'host' => $catalog->getConfig('host'),
+            'port' => $catalog->getConfig('port'),
+            'database' => DbRow::str($r, 'database_name'),
+            'username' => $env['runtimeRole'],
+            'password' => $env['runtimePassword'],
+        ];
+        $databaseNameFor = static function (string $id) use (&$dbCounter, $suffix, $env): string {
+            $dbCounter++;
+            $name = 'tenant_saga_r2_'.$dbCounter.'_'.$suffix.'_test';
+            ($env['trackDatabase'])($name);
+
+            return $name;
+        };
+
+        $owner = PostgresFactory::owner(
+            $catalog,
+            $this->app->make('db'),
+            $env['trust'],
+            $runtimeRoute,
+            $databaseNameFor,
+            $env['runtimeRole'],
+            $env['templateMarker'],
+            anchor: $anchor,
+        );
+
+        $factory = new ConnectionFactory(new Container);
+        $management = PostgresRoute::enforceNonPersistent(DbRow::configMap($catalog));
+        $integrity = new TemplateIntegrityVerifier('pgsql', new SchemaCatalogueSerializer, new TemplateIntegrityLock, $env['trust'], $this->app->make('db'), $factory);
+        $bindingVerifier = new PostgresBindingVerifier($catalog, $runtimeRoute, $anchor, maintenance: true);
+        $verifySnapshot = static function (ResourceSnapshot $s) use ($catalog, $bindingVerifier, $runtimeRoute): void {
+            $r = $catalog->table('tenant_pg_resources')->where('resource_ref', $s->resourceRef)->first() ?? throw new RuntimeException('Missing resource');
+            $bindingVerifier->verify(new BindingVerificationInput(
+                new BindingExpectation(DbRow::str($r, 'resource_ref'), DbRow::str($r, 'incarnation'), DbRow::str($r, 'route_revision')),
+                new PhysicalAccess($runtimeRoute($r)),
+            ));
+        };
+        $journal = new ProvisionJournal($catalog, $integrity, $verifySnapshot, $anchor);
+        $clonerFactory = static function (Closure $fence, ResourceSnapshot $s) use ($catalog, $integrity, $factory, $management, $env, $verifySnapshot): TemplateClonePostgreSQLManager {
+            $gen = DbRow::str($catalog->table('tenant_pg_resources')->where('resource_ref', $s->resourceRef)->first(), 'recovery_generation');
+            $writer = new MarkerWriter($factory, $management, $env['runtimeRole'], $gen, $env['templateMarker'], $fence);
+
+            return new TemplateClonePostgreSQLManager($catalog, $integrity, $verifySnapshot, $writer->stamp(...), $fence);
+        };
+        $pool = new PendingPool($catalog, $integrity, $journal, $clonerFactory, $verifySnapshot, $databaseNameFor, $anchor);
+        $allow = new Admission(static fn (): bool => true);
+
+        // 1. Replace physical DB before first compensation: refused both without and with replacement OID.
+        $key1 = new OperationKey('saga', 'r2-replaced-1');
+        $intent1 = new ProvisionIntent('host:r2-replaced-1', $env['clusterIds'][0], $env['templateId'], 1, $env['manifestHash'], []);
+        $alloc1 = $pool->allocate($intent1, $key1, $allow);
+        $row1 = $catalog->table('tenant_pg_resources')->where('resource_ref', $alloc1->resourceRef)->first();
+        $db1 = DbRow::str($row1, 'database_name');
+
+        $catalog->getPdo()->exec('DROP DATABASE "'.$db1.'" WITH (FORCE)');
+        $catalog->getPdo()->exec('CREATE DATABASE "'.$db1.'"');
+        $replacementOid = (string) DbRow::raw($catalog->selectOne('SELECT oid FROM pg_database WHERE datname = ?', [$db1]), 'oid');
+
+        try {
+            $owner->dropUnactivated($alloc1->resourceRef, $alloc1->incarnation, $key1, $allow);
+            $this->fail('Expected ContextUnavailable wrapping ClaimUnavailable when database was replaced before first call without OID.');
+        } catch (ContextUnavailable $failure) {
+            expect($failure->getPrevious())->toBeInstanceOf(ClaimUnavailable::class);
+        }
+        try {
+            $owner->dropUnactivated($alloc1->resourceRef, $alloc1->incarnation, $key1, $allow, $replacementOid);
+            $this->fail('Expected ContextUnavailable wrapping ClaimUnavailable when replacement DB lacks matching tenant_binding.');
+        } catch (ContextUnavailable $failure) {
+            expect($failure->getPrevious())->toBeInstanceOf(ClaimUnavailable::class);
+        }
+        expect($catalog->selectOne('SELECT 1 FROM pg_database WHERE datname = ?', [$db1]))->not->toBeNull();
+        $catalog->getPdo()->exec('DROP DATABASE "'.$db1.'" WITH (FORCE)');
+
+        // 2. Genuine stamped DB drops cleanly even when expectedDatabaseOid is omitted (null).
+        $key2 = new OperationKey('saga', 'r2-marker-only-2');
+        $intent2 = new ProvisionIntent('host:r2-marker-only-2', $env['clusterIds'][0], $env['templateId'], 1, $env['manifestHash'], []);
+        $alloc2 = $pool->allocate($intent2, $key2, $allow);
+        $row2 = $catalog->table('tenant_pg_resources')->where('resource_ref', $alloc2->resourceRef)->first();
+        $db2 = DbRow::str($row2, 'database_name');
+
+        $dropNoOidReceipt = $owner->dropUnactivated($alloc2->resourceRef, $alloc2->incarnation, $key2, $allow);
+        expect($dropNoOidReceipt->status)->toBe('succeeded')
+            ->and($catalog->selectOne('SELECT 1 FROM pg_database WHERE datname = ?', [$db2]))->toBeNull()
+            ->and(DbRow::int($catalog->table('tenant_pg_clusters')->where('id', $env['clusterIds'][0])->first(), 'database_count'))->toBe(1);
+
+        // 3. Compensating an accepted (pre-CREATE) provision attempt closes it atomically so a delayed worker cannot CREATE DATABASE.
+        $key3 = new OperationKey('saga', 'r2-delayed-3');
+        $intent3 = new ProvisionIntent('host:r2-delayed-3', $env['clusterIds'][0], $env['templateId'], 1, $env['manifestHash'], []);
+        $delayedDb3 = 'tenant_saga_r2_delayed_'.$suffix.'_test';
+        ($env['trackDatabase'])($delayedDb3);
+        $resId3 = (string) Str::uuid7();
+        $resRef3 = 'pg:'.$resId3;
+        $inc3 = (string) Str::uuid7();
+        $catalog->table('tenant_pg_resources')->insert([
+            'id' => $resId3,
+            'cluster_id' => $env['clusterIds'][0],
+            'template_version' => 1,
+            'status' => 'provisioning',
+            'signup_key' => $key3->storageKey(),
+            'signup_request_digest' => $intent3->digest(),
+            'signup_cluster_id' => $env['clusterIds'][0],
+            'signup_template_id' => $env['templateId'],
+            'resource_ref' => $resRef3,
+            'incarnation' => $inc3,
+            'database_name' => $delayedDb3,
+            'route_revision' => '1',
+            'recovery_generation' => 'gen-1',
+            'capacity_released' => false,
+        ]);
+        $catalog->table('tenant_pg_clusters')->where('id', $env['clusterIds'][0])->increment('database_count');
+        $acceptedReceipt3 = $journal->register(
+            $intent3,
+            $key3,
+            new ResourceSnapshot($resRef3, $inc3, 1, $env['clusterIds'][0], $delayedDb3),
+            $env['templateDatabase'],
+            $allow,
+        );
+        expect($acceptedReceipt3->status)->toBe('accepted');
+
+        $compReceipt3 = $owner->dropUnactivated($resRef3, $inc3, $key3, $allow);
+        expect($compReceipt3->status)->toBe('succeeded')
+            ->and($catalog->table('tenant_pg_provision_attempts')->where('id', $acceptedReceipt3->operationId)->value('status'))->toBe('cancelled')
+            ->and(DbRow::str($catalog->table('tenant_pg_resources')->where('id', $resId3)->first(), 'status'))->toBe('deleted')
+            ->and(DbRow::int($catalog->table('tenant_pg_clusters')->where('id', $env['clusterIds'][0])->first(), 'database_count'))->toBe(1);
+
+        expect(fn (): OperationReceipt => $journal->execute(
+            $acceptedReceipt3->operationId,
+            $allow,
+            static fn (Closure $fence): TemplateClonePostgreSQLManager => $clonerFactory(
+                $fence,
+                new ResourceSnapshot($resRef3, $inc3, 1, $env['clusterIds'][0], $delayedDb3),
+            ),
+        ))->toThrow(ClaimUnavailable::class);
+        expect($catalog->selectOne('SELECT 1 FROM pg_database WHERE datname = ?', [$delayedDb3]))->toBeNull();
     } finally {
         ($env['cleanup'])();
     }
@@ -700,7 +849,7 @@ it('supports stateless implementations of legacy ArchiveStore and RecoveryAnchor
         expect($verified->recoveryGeneration)->toBe($newGen)
             ->and($verified->expected->incarnation)->toBe($recovery->incarnation);
 
-        expect(fn () => $owner->queryOperation(new OperationRef($exportRef->operation->namespace, $exportReceipt->operationId, $claimReceipt->resourceRef, $claimReceipt->incarnation), $allow))
+        expect(fn (): OperationReceipt => $owner->queryOperation(new OperationRef($exportRef->operation->namespace, $exportReceipt->operationId, $claimReceipt->resourceRef, $claimReceipt->incarnation), $allow))
             ->toThrow(StaleIncarnation::class);
     } finally {
         ($env['cleanup'])();
@@ -807,7 +956,7 @@ it('routes pooled runtime endpoints separately from direct management routes via
         expect($verified)->toBeInstanceOf(VerifiedBinding::class);
 
         $spoofedRoute = [...$resolved2->access->route, 'host' => 'spoofed-host.internal'];
-        expect(fn () => $bindings->verify(new BindingVerificationInput($resolved2->expected, new PhysicalAccess($spoofedRoute))))
+        expect(fn (): VerifiedBinding => $bindings->verify(new BindingVerificationInput($resolved2->expected, new PhysicalAccess($spoofedRoute))))
             ->toThrow(BindingMismatch::class);
     } finally {
         ($env['cleanup'])();

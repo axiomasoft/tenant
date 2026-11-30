@@ -119,9 +119,7 @@ final class PostgresFactory
             if (! is_string($generation)) {
                 throw new RuntimeException('Missing recovery generation.');
             }
-            $clusterManagement = $clusters !== null
-                ? $clusters->managementRouteFor($s->clusterId)
-                : $management;
+            $clusterManagement = $clusters?->managementRouteFor($s->clusterId) ?? $management;
             $writer = new MarkerWriter($factory, $clusterManagement, $runtimeRole, $generation, $templateMarker, $fence);
 
             return new TemplateClonePostgreSQLManager($catalog, $integrity, $verifySnapshot, $writer->stamp(...), $fence, $clusters !== null ? $clusterManagement : null);
@@ -139,9 +137,7 @@ final class PostgresFactory
         $operator = $makeOperator(
             $catalog,
             $lifecycle,
-            static fn (object $r): array => $clusters !== null
-                ? $clusters->managementRouteFor(DbRow::str($r, 'cluster_id'), DbRow::str($r, 'database_name'))
-                : [...$management, 'database' => DbRow::str($r, 'database_name')],
+            static fn (object $r): array => $clusters?->managementRouteFor(DbRow::str($r, 'cluster_id'), DbRow::str($r, 'database_name')) ?? [...$management, 'database' => DbRow::str($r, 'database_name')],
             $runtimeRole,
             $runtimeRoute,
             $clusters,
@@ -174,7 +170,7 @@ final class PostgresFactory
             $routeHost = $route['host'] ?? null;
             if (! PostgresRoute::isDirect($route)
                 || ($route['database'] ?? null) !== DbRow::str($resource, 'database_name')
-                || (! is_int($routePort) && ! (is_string($routePort) && preg_match('/\A[0-9]+\z/D', $routePort) === 1))
+                || (! is_int($routePort) && (! is_string($routePort) || preg_match('/\A[0-9]+\z/D', $routePort) !== 1))
                 || (int) $routePort < 1
                 || (int) $routePort > 65535) {
                 throw new RuntimeException('Unsupported owner route: route must be a direct non-persistent database endpoint.');
@@ -183,7 +179,7 @@ final class PostgresFactory
             if ($clusters !== null) {
                 $expected = $clusters->runtimeRouteFor($resource);
                 $expectedPort = $expected['port'] ?? 5432;
-                if ((! is_int($expectedPort) && ! (is_string($expectedPort) && preg_match('/\A[0-9]+\z/D', $expectedPort) === 1))
+                if ((! is_int($expectedPort) && (! is_string($expectedPort) || preg_match('/\A[0-9]+\z/D', $expectedPort) !== 1))
                     || $routeHost !== ($expected['host'] ?? null)
                     || (int) $routePort !== (int) $expectedPort
                     || $route['database'] !== ($expected['database'] ?? null)) {

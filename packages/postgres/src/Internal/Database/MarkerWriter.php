@@ -9,6 +9,8 @@ use Illuminate\Database\Connectors\ConnectionFactory;
 use Packman\Attributes\Internal;
 use RuntimeException;
 use Tenant\Postgres\Data\Provisioning\ResourceSnapshot;
+use Tenant\Postgres\SchemaSearchPath;
+use Throwable;
 
 /** Stamps only a just-created clone whose template marker matches the trusted source. */
 #[Internal]
@@ -32,7 +34,7 @@ final readonly class MarkerWriter
         }
         $connection = $this->factory->make($config, 'tenant-pg-marker-writer');
         try {
-            $connection->statement('SET search_path TO public');
+            SchemaSearchPath::default()->apply($connection);
             $connection->transaction(function () use ($connection, $snapshot): void {
                 ($this->assertFence)();
                 $rows = $connection->select('SELECT protocol,owner_id,resource_ref,incarnation,recovery_generation FROM public.tenant_binding FOR UPDATE');
@@ -51,6 +53,10 @@ final readonly class MarkerWriter
             });
             ($this->assertFence)();
         } finally {
+            try {
+                SchemaSearchPath::reset($connection);
+            } catch (Throwable) {
+            }
             $connection->disconnect();
         }
     }

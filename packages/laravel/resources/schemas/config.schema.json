@@ -17,9 +17,22 @@
                     "default": "central"
                 },
                 "database_search_path": {
-                    "type": [
-                        "array",
-                        "null"
+                    "oneOf": [
+                        {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        {
+                            "type": "array",
+                            "items": {
+                                "type": "string",
+                                "minLength": 1
+                            },
+                            "minItems": 1
+                        },
+                        {
+                            "type": "null"
+                        }
                     ],
                     "default": null
                 },

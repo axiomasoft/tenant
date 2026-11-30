@@ -9,6 +9,7 @@ use Illuminate\Database\Connection;
 use Illuminate\Support\Str;
 use Packman\Attributes\Internal;
 use Tenant\Exceptions\OriginalOperationMissing;
+use Tenant\Exceptions\ResourceQuarantined;
 use Tenant\Postgres\Admission;
 use Tenant\Postgres\Contracts\Lifecycle\RecoveryAnchor;
 use Tenant\Postgres\Data\Provisioning\ClaimRequest;
@@ -87,10 +88,21 @@ final readonly class ProvisionJournal
             $fence();
             $this->verifyTemplate($row);
             $fence();
-            $updated = $this->connection->table('tenant_pg_provision_attempts')->where('id', $id)->where('status', 'accepted')->update(['status' => 'running', 'attempt_generation' => 1, 'receipt_version' => 2]);
-            if ($updated !== 1) {
-                throw new ClaimUnavailable('Attempt already submitted; reconcile original operation.');
-            }
+            $this->connection->transaction(function () use ($id): void {
+                $attempt = $this->connection->table('tenant_pg_provision_attempts')->where('id', $id)->lockForUpdate()->first();
+                if ($attempt === null || DbRow::str($attempt, 'status') !== 'accepted' || DbRow::bool($attempt, 'cancel_requested')) {
+                    throw new ClaimUnavailable('Attempt already submitted; reconcile original operation.');
+                }
+                $this->assertResourceProvisioningEligible($attempt);
+                $updated = $this->connection->table('tenant_pg_provision_attempts')
+                    ->where('id', $id)
+                    ->where('status', 'accepted')
+                    ->where('cancel_requested', false)
+                    ->update(['status' => 'running', 'attempt_generation' => 1, 'receipt_version' => DbRow::int($attempt, 'receipt_version') + 1]);
+                if ($updated !== 1) {
+                    throw new ClaimUnavailable('Attempt already submitted; reconcile original operation.');
+                }
+            });
             try {
                 $cloner = $clonerFactory($fence);
                 if (! $cloner instanceof TemplateClonePostgreSQLManager || ! $cloner->usesConnection($this->connection) || ! $cloner->usesFence($fence)) {
@@ -105,6 +117,7 @@ final readonly class ProvisionJournal
                     if ($current === null || DbRow::str($current, 'status') !== 'running' || DbRow::int($current, 'attempt_generation') !== 1) {
                         throw new ClaimUnavailable('Attempt changed before publication.');
                     }
+                    $this->assertResourceProvisioningEligible($current);
                     $cancel = DbRow::bool($current, 'cancel_requested');
                     $this->connection->table('tenant_pg_provision_attempts')->where('id', $id)->update(['status' => $cancel ? 'cancelled' : 'succeeded', 'observed_effect' => $cancel ? 'quarantined' : 'verified', 'receipt_version' => DbRow::int($current, 'receipt_version') + 1]);
                 });
@@ -208,12 +221,30 @@ final readonly class ProvisionJournal
                 if ($current === null || ! in_array(DbRow::str($current, 'status'), ['running', 'unknown'], true) || DbRow::int($current, 'attempt_generation') !== $expectedAttemptGeneration) {
                     throw new ClaimUnavailable('Attempt changed during reconciliation.');
                 }
+                $this->assertResourceProvisioningEligible($current);
                 $cancel = DbRow::bool($current, 'cancel_requested');
                 $this->connection->table('tenant_pg_provision_attempts')->where('id', $id)->update(['status' => $cancel ? 'cancelled' : 'succeeded', 'observed_effect' => $cancel ? 'quarantined' : 'verified', 'receipt_version' => DbRow::int($current, 'receipt_version') + 1]);
             });
 
             return $this->receipt($this->find($id));
         });
+    }
+
+    private function assertResourceProvisioningEligible(object $attempt): void
+    {
+        $resource = $this->connection->table('tenant_pg_resources')
+            ->where('resource_ref', DbRow::str($attempt, 'resource_ref'))
+            ->lockForUpdate()
+            ->first();
+        if ($resource === null
+            || DbRow::raw($resource, 'deleted_at') !== null
+            || DbRow::str($resource, 'status') !== 'provisioning'
+            || DbRow::str($resource, 'incarnation') !== DbRow::str($attempt, 'incarnation')
+            || DbRow::str($resource, 'cluster_id') !== DbRow::str($attempt, 'cluster_id')
+            || DbRow::str($resource, 'database_name') !== DbRow::str($attempt, 'database_name')
+            || (property_exists($resource, 'capacity_released') && DbRow::bool($resource, 'capacity_released'))) {
+            throw new ResourceQuarantined('Provisioning resource is no longer eligible for physical creation.');
+        }
     }
 
     /**

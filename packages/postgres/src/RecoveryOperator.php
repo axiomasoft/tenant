@@ -136,7 +136,7 @@ final readonly class RecoveryOperator
             $route = PostgresRoute::enforceNonPersistent($route);
             $pdo = (new PostgresConnector)->connect($route);
             try {
-                $pdo->exec('SET search_path TO public');
+                SchemaSearchPath::default()->apply($pdo);
                 $fence();
                 $marker = ['protocol' => 'tenant.binding/1', 'owner_id' => 'tenant-postgres', 'resource_ref' => $plan->archive->resourceRef, 'incarnation' => $plan->archive->incarnation, 'recovery_generation' => $plan->archive->recoveryGeneration];
                 $beforeStmt = $pdo->query('SELECT protocol,owner_id,resource_ref,incarnation,recovery_generation FROM public.tenant_binding');
@@ -168,7 +168,7 @@ final readonly class RecoveryOperator
                 return $recovery;
             } finally {
                 try {
-                    $pdo->exec('RESET search_path');
+                    SchemaSearchPath::reset($pdo);
                 } catch (Throwable) {
                 }
                 $pdo = null;

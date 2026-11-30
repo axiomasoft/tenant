@@ -9,8 +9,10 @@ use Tenant\Data\Verification\BindingVerificationInput;
 use Tenant\Data\Verification\VerifiedBinding;
 use Tenant\Exceptions\Verification\BindingMismatch;
 use Tenant\Postgres\Data\Binding\PhysicalAccess;
+use Tenant\Postgres\Data\Binding\SignedRouteDescriptor;
 use Tenant\Postgres\Internal\Binding\PostgresBindingVerifier;
 use Tenant\Postgres\Internal\Database\DbRow;
+use Tenant\Postgres\PostgresFactory;
 use Tenant\Postgres\Tests\Feature\TenantPostgresTestCase;
 use Tenant\Postgres\Tests\Support\BindingIsolationRig;
 
@@ -153,6 +155,64 @@ it('refuses runtime roles with BYPASSRLS, SUPERUSER, or direct UPDATE privilege 
             'UPDATE' => 'GRANT UPDATE ON public.tenant_binding TO "'.$rig->role.'"',
         });
         expect(fn (): VerifiedBinding => $rig->verifier->verify($rig->input))->toThrow(BindingMismatch::class);
+    } finally {
+        $rig->close();
+    }
+})->with(['BYPASSRLS', 'SUPERUSER', 'UPDATE']);
+
+it('refuses runtime roles with BYPASSRLS, SUPERUSER, or UPDATE on public.tenant_binding in RuntimePostgresBindingVerifier', function (string $grant): void {
+    $rig = new BindingIsolationRig(DB::connection('pgsql'));
+    try {
+        $pair = sodium_crypto_sign_keypair();
+        $encode = static fn (string $raw): string => rtrim(strtr(base64_encode($raw), '+/', '-_'), '=');
+        $trustedKeys = ['rt-1' => $encode(sodium_crypto_sign_publickey($pair))];
+        $secretKey = $encode(sodium_crypto_sign_secretkey($pair));
+
+        $route = $rig->input->access->route;
+        $signed = SignedRouteDescriptor::sign(
+            resourceRef: $rig->input->expected->resourceRef,
+            incarnation: $rig->input->expected->incarnation,
+            routeRevision: $rig->input->expected->routeRevision,
+            recoveryGeneration: 'generation:1',
+            clusterId: 'cluster:1',
+            host: (string) $route['host'],
+            port: (int) ($route['port'] ?? 5432),
+            database: (string) $route['database'],
+            keyId: 'rt-1',
+            secretKeyBase64Url: $secretKey,
+        );
+        $runtimeInput = new BindingVerificationInput(
+            $rig->input->expected,
+            new PhysicalAccess($route, $signed),
+        );
+        $runtimeVerifier = PostgresFactory::runtimeVerifier(
+            trustedKeys: $trustedKeys,
+            expectedRecoveryGeneration: 'generation:1',
+        );
+
+        expect($runtimeVerifier->verify($runtimeInput))->toBeInstanceOf(VerifiedBinding::class);
+
+        $rig->connection->statement(match ($grant) {
+            'BYPASSRLS' => 'ALTER ROLE "'.$rig->role.'" BYPASSRLS',
+            'SUPERUSER' => 'ALTER ROLE "'.$rig->role.'" SUPERUSER',
+            'UPDATE' => 'GRANT UPDATE ON public.tenant_binding TO "'.$rig->role.'"',
+        });
+
+        expect(fn (): VerifiedBinding => $runtimeVerifier->verify($runtimeInput))->toThrow(BindingMismatch::class);
+
+        $admittedPdo = new PDO(
+            sprintf('pgsql:host=%s;port=%d;dbname=%s', (string) $route['host'], (int) ($route['port'] ?? 5432), (string) $route['database']),
+            (string) $route['username'],
+            (string) $route['password'],
+            [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_PERSISTENT => false],
+        );
+        try {
+            $admittedPdo->exec('SET search_path TO "public", "pg_temp"');
+            expect(fn (): VerifiedBinding => $runtimeVerifier->verifyConnection($runtimeInput, $admittedPdo))
+                ->toThrow(BindingMismatch::class);
+        } finally {
+            $admittedPdo = null;
+        }
     } finally {
         $rig->close();
     }

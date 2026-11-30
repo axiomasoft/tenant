@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\Connection;
 use Illuminate\Database\DatabaseManager;
+use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Application;
 use Illuminate\Support\Facades\DB;
 use Packman\PackmanServiceProvider;
@@ -14,6 +15,7 @@ use Tenant\Contracts\Context\ContextResolver;
 use Tenant\Contracts\Runtime\TenantRuntime;
 use Tenant\Contracts\Verification\BindingVerifier;
 use Tenant\Contracts\Verification\RuntimeBindingVerifier;
+use Tenant\Contracts\Verification\RuntimeConnectionVerifier;
 use Tenant\Data\Context\ContextState;
 use Tenant\Data\Context\FacetBindings;
 use Tenant\Data\Context\IsolationContext;
@@ -115,12 +117,25 @@ abstract class TenantSearchPathPgTestCase extends PackageTestCase
             }
         });
 
-        $app->singleton(RuntimeBindingVerifier::class, static fn (): RuntimeBindingVerifier => new class($testCase) implements RuntimeBindingVerifier
+        $app->singleton(RuntimeBindingVerifier::class, static fn (): RuntimeConnectionVerifier => new class($testCase) implements RuntimeConnectionVerifier
         {
             public function __construct(private readonly TenantSearchPathPgTestCase $testCase) {}
 
             public function verify(BindingVerificationInput $input): VerifiedBinding
             {
+                if ($this->testCase->runtimeVerifier !== null) {
+                    return $this->testCase->runtimeVerifier->verify($input);
+                }
+
+                return new VerifiedBinding(new BindingExpectation('res:unused', 'inc:unused', 'rev:unused'), 'tenant-postgres', 'gen:unused');
+            }
+
+            public function verifyConnection(BindingVerificationInput $input, object $connection): VerifiedBinding
+            {
+                if ($this->testCase->runtimeVerifier instanceof RuntimeConnectionVerifier) {
+                    return $this->testCase->runtimeVerifier->verifyConnection($input, $connection);
+                }
+
                 if ($this->testCase->runtimeVerifier !== null) {
                     return $this->testCase->runtimeVerifier->verify($input);
                 }
@@ -375,7 +390,7 @@ it('rejects persistent PDO options in runtime routes and facility configuration'
         );
 
         try {
-            $runtime->run($selection, new Purpose('test:persistent-pdo'), static fn () => null);
+            $runtime->run($selection, new Purpose('test:persistent-pdo'), static fn (): null => null);
             $this->fail('Expected persistent PDO route to fail.');
         } catch (TenantFailure $failure) {
             expect($failure->getPrevious()?->getMessage())->toBe('facility_configuration');
@@ -532,7 +547,7 @@ it('verifies pooled port 6432 and secondary cluster host routes via FacetAccessF
         // Stale incarnation fails closed with BindingMismatch.
         $facetState->expectation = new BindingExpectation('res:sp-1', 'inc:stale', 'rev:sp-1');
         try {
-            $runtime->run($selection($facetState->expectation), new Purpose('test:stale-inc'), static fn () => null);
+            $runtime->run($selection($facetState->expectation), new Purpose('test:stale-inc'), static fn (): null => null);
             $this->fail('Expected BindingMismatch on stale incarnation.');
         } catch (BindingMismatch $e) {
             expect($e->getPrevious()?->getMessage())->toContain('Stale incarnation');
@@ -541,7 +556,7 @@ it('verifies pooled port 6432 and secondary cluster host routes via FacetAccessF
         // Stale route_revision fails closed with BindingMismatch.
         $facetState->expectation = new BindingExpectation('res:sp-1', 'inc:sp-1', 'rev:stale');
         try {
-            $runtime->run($selection($facetState->expectation), new Purpose('test:stale-rev'), static fn () => null);
+            $runtime->run($selection($facetState->expectation), new Purpose('test:stale-rev'), static fn (): null => null);
             $this->fail('Expected BindingMismatch on stale route_revision.');
         } catch (BindingMismatch $e) {
             expect($e->getPrevious()?->getMessage())->toContain('Stale route revision');
@@ -561,15 +576,134 @@ it('verifies pooled port 6432 and secondary cluster host routes via FacetAccessF
             keyId: $env['keyId'],
             secretKeyBase64Url: $env['secretKey'],
         );
-        expect(fn () => $runtime->run($selection($facetState->expectation), new Purpose('test:stale-gen'), static fn () => null))
+        expect(fn () => $runtime->run($selection($facetState->expectation), new Purpose('test:stale-gen'), static fn (): null => null))
             ->toThrow(BindingMismatch::class);
 
         // Missing signed_route fails closed.
         $facetState->signedRoute = null;
-        expect(fn () => $runtime->run($selection($facetState->expectation), new Purpose('test:missing-signed-route'), static fn () => null))
+        expect(fn () => $runtime->run($selection($facetState->expectation), new Purpose('test:missing-signed-route'), static fn (): null => null))
             ->toThrow(BindingMismatch::class);
 
         expect($central->getQueryLog())->toBe([]);
+    } finally {
+        ($env['cleanup'])();
+    }
+});
+
+it('verifies the exact admitted application PDO in TenantFacilitiesRegistrar and rejects mismatched markers or privileged pooled roles', function (): void {
+    $env = createSearchPathTenantDb();
+    try {
+        $signedRoute = SignedRouteDescriptor::sign(
+            resourceRef: 'res:sp-1',
+            incarnation: 'inc:sp-1',
+            routeRevision: 'rev:sp-1',
+            recoveryGeneration: 'gen-sp-1',
+            clusterId: 'cluster:sp-1',
+            host: $env['host'],
+            port: $env['port'],
+            database: $env['database'],
+            keyId: $env['keyId'],
+            secretKeyBase64Url: $env['secretKey'],
+        );
+
+        $route = [
+            'driver' => 'pgsql',
+            'host' => $env['host'],
+            'port' => $env['port'],
+            'database' => $env['database'],
+            'username' => $env['role'],
+            'password' => $env['password'],
+            'charset' => 'utf8',
+            'prefix' => '',
+        ];
+
+        $verifierCalls = 0;
+        $connectionVerifyCalls = 0;
+        $innerVerifier = PostgresFactory::runtimeVerifier(
+            [$env['keyId'] => $env['publicKey']],
+            expectedRecoveryGeneration: 'gen-sp-1',
+        );
+
+        $this->runtimeVerifier = new class($innerVerifier, $verifierCalls, $connectionVerifyCalls) implements RuntimeConnectionVerifier
+        {
+            public function __construct(
+                private readonly RuntimeConnectionVerifier $inner,
+                private int &$verifyCalls,
+                private int &$connVerifyCalls,
+            ) {}
+
+            public function verify(BindingVerificationInput $input): VerifiedBinding
+            {
+                $this->verifyCalls++;
+
+                return $this->inner->verify($input);
+            }
+
+            public function verifyConnection(BindingVerificationInput $input, object $connection): VerifiedBinding
+            {
+                $this->connVerifyCalls++;
+
+                return $this->inner->verifyConnection($input, $connection);
+            }
+        };
+
+        $this->resolveHandler = static fn (Selection $selection, Purpose $purpose): ResolvedIsolation => new ResolvedIsolation(
+            ContextState::active(new IsolationContext(
+                'tenant',
+                $selection->identity ?? new IsolationIdentity('tenant', 'sp-1'),
+                new ProfileRef('laravel-pg-database', 1),
+                new BindingExpectation('res:sp-1', 'inc:sp-1', 'rev:sp-1'),
+                $selection->extensions,
+            )),
+            new FacetBindings([
+                'tenant:database' => $descriptor = new ResourceDescriptor(
+                    route: $route,
+                    prefix: 'sp-1:',
+                    durableRoot: '/tmp/sp-1/durable',
+                    ephemeralRoot: '/tmp/sp-1/ephemeral',
+                    sessionRoot: '/tmp/sp-1/session',
+                    options: ['signed_route' => $signedRoute],
+                ),
+                'tenant:binding-verification' => $descriptor,
+            ]),
+        );
+
+        /** @var TenantRuntime $runtime */
+        $runtime = $this->app->make(TenantRuntime::class);
+        $selection = Selection::tenant(
+            new IsolationIdentity('tenant', 'sp-1'),
+            new ProfileRef('laravel-pg-database', 1),
+            binding: new BindingExpectation('res:sp-1', 'inc:sp-1', 'rev:sp-1'),
+        );
+
+        $runtime->run($selection, new Purpose('test:admitted-pdo'), function () use ($env, &$verifierCalls, &$connectionVerifyCalls): void {
+            // Grant UPDATE on public.tenant_binding AFTER enter() to simulate a pooled backend swap or role escalation on the admitted PDO.
+            $tenantPdo = new PDO(
+                sprintf('pgsql:host=%s;port=%d;dbname=%s', $env['host'], $env['port'], $env['database']),
+                SuiteDatabaseConnection::pgsqlIdentity()->username,
+                SuiteDatabaseConnection::pgsqlPassword(),
+                [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_PERSISTENT => false],
+            );
+            $tenantPdo->exec('GRANT UPDATE ON public.tenant_binding TO "'.$env['role'].'"');
+            $tenantPdo = null;
+
+            expect($verifierCalls)->toBe(1)
+                ->and($connectionVerifyCalls)->toBe(0);
+
+            try {
+                DB::connection('tenant')->selectOne('SELECT 1');
+                $this->fail('Expected QueryException wrapping BindingMismatch on escalated admitted PDO.');
+            } catch (QueryException $e) {
+                expect($e->getPrevious())->toBeInstanceOf(BindingMismatch::class)
+                    ->and($connectionVerifyCalls)->toBe(1)
+                    ->and($verifierCalls)->toBe(1);
+            }
+
+            expect(static fn (): PDO => DB::connection('tenant')->getPdo())
+                ->toThrow(BindingMismatch::class);
+            expect($connectionVerifyCalls)->toBe(2)
+                ->and($verifierCalls)->toBe(1);
+        });
     } finally {
         ($env['cleanup'])();
     }

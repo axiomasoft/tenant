@@ -2,11 +2,23 @@
 
 declare(strict_types=1);
 
+use Illuminate\Container\Container;
 use Opis\JsonSchema\Validator;
 use Packman\Config\Exceptions\InvalidConfiguration;
+use Tenant\Contracts\Verification\BindingVerifier;
+use Tenant\Contracts\Verification\FacetAccessFactory;
+use Tenant\Contracts\Verification\ManagementBindingVerifier;
+use Tenant\Contracts\Verification\RuntimeBindingVerifier;
+use Tenant\Contracts\Verification\RuntimeConnectionVerifier;
+use Tenant\Data\Verification\BindingExpectation;
+use Tenant\Data\Verification\BindingVerificationInput;
+use Tenant\Data\Verification\VerifiedBinding;
+use Tenant\Exceptions\TenantFailure;
 use Tenant\Laravel\Configuration\TenantOptions;
 use Tenant\Laravel\Data\ResourceDescriptor;
 use Tenant\Laravel\Internal\Database\GuardedConnection;
+use Tenant\Laravel\Internal\Runtime\LaravelRuntimeFactory;
+use Tenant\Postgres\Data\Binding\PhysicalAccess;
 use Tenant\Postgres\Internal\Database\PostgresRoute;
 use Tenant\Postgres\PhysicalAccessFactory;
 use Tenant\Runtime\GenerationGuard;
@@ -68,6 +80,31 @@ it('validates facilities.database bool and top-level database_search_path agains
         ],
     ], JSON_THROW_ON_ERROR), false, 512, JSON_THROW_ON_ERROR);
     expect($validator->validate($validMultiSchema, $schemaJson)->isValid())->toBeTrue();
+
+    $validStringSearchPath = json_decode(json_encode([
+        'tenant' => [
+            ...$defaultConfig,
+            'database_search_path' => 'org, crm, ext',
+        ],
+    ], JSON_THROW_ON_ERROR), false, 512, JSON_THROW_ON_ERROR);
+    expect($validator->validate($validStringSearchPath, $schemaJson)->isValid())->toBeTrue();
+
+    foreach ([
+        'empty string' => '',
+        'empty array' => [],
+        'non-string array element' => [123],
+        'empty array element' => [''],
+        'integer' => 123,
+        'object' => ['a' => 'b'],
+    ] as $invalidSearchPath) {
+        $invalidDoc = json_decode(json_encode([
+            'tenant' => [
+                ...$defaultConfig,
+                'database_search_path' => $invalidSearchPath,
+            ],
+        ], JSON_THROW_ON_ERROR), false, 512, JSON_THROW_ON_ERROR);
+        expect($validator->validate($invalidDoc, $schemaJson)->isValid())->toBeFalse();
+    }
 
     $invalidDatabaseObject = json_decode(json_encode([
         'tenant' => [
@@ -135,4 +172,91 @@ it('does not connect lazy GuardedConnection PDO closures during disconnect', fun
     $connection->disconnect();
 
     expect($connected)->toBeFalse();
+});
+
+it('selects runtime verifier and FacetAccessFactory together, preserves ResourceDescriptor for legacy verifiers, and rejects ManagementBindingVerifier', function (): void {
+    $route = [
+        'driver' => 'pgsql',
+        'host' => '127.0.0.1',
+        'port' => 6432,
+        'database' => 'acc_test',
+        'username' => 'tenant_role',
+        'password' => 'secret',
+    ];
+    $descriptor = new ResourceDescriptor($route, 'tenant:a:', '/tmp/d', '/tmp/e', '/tmp/s');
+    $input = new BindingVerificationInput(new BindingExpectation('pg:1', 'inc:1', 'rev:1'), $descriptor);
+
+    // 1. Legacy generic BindingVerifier receives ResourceDescriptor even when FacetAccessFactory is registered.
+    $appLegacy = new Container;
+    $appLegacy->singleton(FacetAccessFactory::class, PhysicalAccessFactory::class);
+    $seenAccessLegacy = null;
+    $appLegacy->instance(BindingVerifier::class, new class($seenAccessLegacy) implements BindingVerifier
+    {
+        public function __construct(private mixed &$seen) {}
+
+        public function verify(BindingVerificationInput $input): VerifiedBinding
+        {
+            $this->seen = $input->access;
+
+            return new VerifiedBinding($input->expected, 'legacy:owner', 'gen:1');
+        }
+    });
+    $selectedLegacy = LaravelRuntimeFactory::runtimeVerifier($appLegacy);
+    $selectedLegacy->verify($input);
+    expect($seenAccessLegacy)->toBe($descriptor);
+
+    // 2. ManagementBindingVerifier bound to BindingVerifier::class is rejected fail-closed.
+    $appMgmt = new Container;
+    $appMgmt->singleton(FacetAccessFactory::class, PhysicalAccessFactory::class);
+    $appMgmt->instance(BindingVerifier::class, new class implements ManagementBindingVerifier
+    {
+        public function verify(BindingVerificationInput $input): VerifiedBinding
+        {
+            return new VerifiedBinding($input->expected, 'mgmt', 'gen:1');
+        }
+    });
+    expect(static fn (): BindingVerifier => LaravelRuntimeFactory::runtimeVerifier($appMgmt))
+        ->toThrow(TenantFailure::class, 'unsupported_capability');
+
+    // 3. RuntimeConnectionVerifier receives PhysicalAccess adapted by FacetAccessFactory for both verify and verifyConnection.
+    $appRuntime = new Container;
+    $appRuntime->singleton(FacetAccessFactory::class, PhysicalAccessFactory::class);
+    $seenVerifyAccess = null;
+    $seenConnAccess = null;
+    $seenConn = null;
+    $appRuntime->instance(RuntimeBindingVerifier::class, new class($seenVerifyAccess, $seenConnAccess, $seenConn) implements RuntimeConnectionVerifier
+    {
+        public function __construct(
+            private mixed &$seenVerifyAccess,
+            private mixed &$seenConnAccess,
+            private mixed &$seenConn,
+        ) {}
+
+        public function verify(BindingVerificationInput $input): VerifiedBinding
+        {
+            $this->seenVerifyAccess = $input->access;
+
+            return new VerifiedBinding($input->expected, 'tenant-postgres', 'gen:1');
+        }
+
+        public function verifyConnection(BindingVerificationInput $input, object $connection): VerifiedBinding
+        {
+            $this->seenConnAccess = $input->access;
+            $this->seenConn = $connection;
+
+            return new VerifiedBinding($input->expected, 'tenant-postgres', 'gen:1');
+        }
+    });
+    $selectedRuntime = LaravelRuntimeFactory::runtimeVerifier($appRuntime);
+    expect($selectedRuntime)->toBeInstanceOf(RuntimeConnectionVerifier::class);
+    $pdo = new PDO('sqlite::memory:');
+    $selectedRuntime->verify($input);
+    $selectedRuntime->verifyConnection($input, $pdo);
+    expect($seenVerifyAccess)->toBeInstanceOf(PhysicalAccess::class)
+        ->and($seenConnAccess)->toBeInstanceOf(PhysicalAccess::class)
+        ->and($seenConn)->toBe($pdo);
+
+    // 4. Neutrality gate check on LaravelRuntimeFactory.
+    $factorySource = (string) file_get_contents(dirname(__DIR__, 2).'/src/Internal/Runtime/LaravelRuntimeFactory.php');
+    expect(preg_match('/(flexcrm|edufy|school_id|educationapi|construction|smeta|402-fz)/i', $factorySource))->toBe(0);
 });

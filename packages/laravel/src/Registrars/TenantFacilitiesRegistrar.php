@@ -23,15 +23,13 @@ use Illuminate\Session\Middleware\StartSession;
 use Illuminate\Session\SessionManager;
 use Illuminate\Session\Store as SessionStore;
 use Illuminate\View\Middleware\ShareErrorsFromSession;
-use InvalidArgumentException;
 use Override;
 use Packman\Attributes\Spi;
 use Packman\Attributes\SpiKind;
 use Packman\Foundation\Contracts\PackageRegistrar;
 use PDO;
-use Tenant\Contracts\Verification\BindingVerifier;
-use Tenant\Contracts\Verification\FacetAccessFactory;
 use Tenant\Contracts\Verification\RuntimeBindingVerifier;
+use Tenant\Contracts\Verification\RuntimeConnectionVerifier;
 use Tenant\Data\Verification\BindingVerificationInput;
 use Tenant\Exceptions\TenantFailure;
 use Tenant\Laravel\Configuration\TenantOptions;
@@ -46,6 +44,7 @@ use Tenant\Laravel\Internal\Runtime\LaravelRuntimeFactory;
 use Tenant\Laravel\Internal\Storage\LocalStorage;
 use Tenant\Laravel\Laravel\ConsoleCommandProbe;
 use Tenant\Runtime\SafeTenantRuntime;
+use Throwable;
 
 /**
  * Registers guarded database, cache, session, local storage, and HTTP session-binding middleware.
@@ -114,20 +113,32 @@ final class TenantFacilitiesRegistrar implements PackageRegistrar
                         }
                     }
                     $expected = $owner->current()->context->binding ?? throw new TenantFailure('missing');
+                    $verifier = LaravelRuntimeFactory::runtimeVerifier($app);
+                    $input = new BindingVerificationInput($expected, $descriptor);
 
-                    try {
-                        $access = $app->bound(FacetAccessFactory::class)
-                            ? FrameworkConfig::service($app, FacetAccessFactory::class, FacetAccessFactory::class)
-                                ->fromRoute($descriptor->route, $descriptor->options)
-                            : $descriptor;
-                    } catch (InvalidArgumentException $exception) {
-                        throw new TenantFailure('facility_configuration', [$exception]);
+                    if ($verifier instanceof RuntimeConnectionVerifier) {
+                        $pdo = (new PostgresConnector)->connect([
+                            ...$effectiveConfig,
+                            'search_path' => $options->effectiveDatabaseSearchPath(),
+                        ]);
+                        try {
+                            if ($pdo->getAttribute(PDO::ATTR_PERSISTENT) !== false) {
+                                throw new TenantFailure('facility_configuration');
+                            }
+                            $verifier->verifyConnection($input, $pdo);
+                        } catch (Throwable $failure) {
+                            $pdo = null;
+                            throw $failure;
+                        }
+
+                        return $pdo;
                     }
 
-                    $verifier = $app->bound(RuntimeBindingVerifier::class)
-                        ? FrameworkConfig::service($app, RuntimeBindingVerifier::class, BindingVerifier::class)
-                        : FrameworkConfig::service($app, BindingVerifier::class, BindingVerifier::class);
-                    $verifier->verify(new BindingVerificationInput($expected, $access));
+                    if ($verifier instanceof RuntimeBindingVerifier) {
+                        throw new TenantFailure('unsupported_capability');
+                    }
+
+                    $verifier->verify($input);
 
                     return (new PostgresConnector)->connect([
                         ...$effectiveConfig,

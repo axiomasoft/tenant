@@ -2,27 +2,41 @@
 
 declare(strict_types=1);
 
+use Illuminate\Container\Container;
 use Illuminate\Database\Connection;
+use Illuminate\Database\ConnectionResolverInterface;
+use Illuminate\Database\Connectors\ConnectionFactory;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Database\SQLiteConnection;
 use Tenant\Contracts\Verification\BindingVerifier;
 use Tenant\Contracts\Verification\FacetAccessFactory;
 use Tenant\Contracts\Verification\ManagementBindingVerifier;
 use Tenant\Contracts\Verification\RuntimeBindingVerifier;
+use Tenant\Contracts\Verification\RuntimeConnectionVerifier;
 use Tenant\Data\Verification\BindingExpectation;
 use Tenant\Data\Verification\BindingVerificationInput;
+use Tenant\Data\Verification\VerifiedBinding;
+use Tenant\Exceptions\OperationUnknown;
 use Tenant\Exceptions\ResourceQuarantined;
 use Tenant\Exceptions\Verification\BindingMismatch;
 use Tenant\Postgres\Admission;
 use Tenant\Postgres\Contracts\Lifecycle\RecoveryAnchor;
+use Tenant\Postgres\Contracts\Provisioning\ResourceBindings;
 use Tenant\Postgres\Data\Binding\ClusterRoute;
 use Tenant\Postgres\Data\Binding\ClusterRouteCatalog;
 use Tenant\Postgres\Data\Binding\PhysicalAccess;
 use Tenant\Postgres\Data\Binding\SignedRouteDescriptor;
+use Tenant\Postgres\Data\Provisioning\ResourceSnapshot;
+use Tenant\Postgres\Data\Provisioning\TemplateTrust;
 use Tenant\Postgres\Exceptions\Provisioning\TemplateIntegrityException;
 use Tenant\Postgres\Internal\Binding\PostgresBindingVerifier;
+use Tenant\Postgres\Internal\Database\SchemaCatalogueSerializer;
+use Tenant\Postgres\Internal\Database\TemplateClonePostgreSQLManager;
+use Tenant\Postgres\Internal\Database\TemplateIntegrityLock;
+use Tenant\Postgres\Internal\Database\TemplateIntegrityVerifier;
 use Tenant\Postgres\Internal\Lifecycle\LifecycleJournal;
 use Tenant\Postgres\OperationKey;
+use Tenant\Postgres\OperationReceipt;
 use Tenant\Postgres\PhysicalAccessFactory;
 use Tenant\Postgres\PostgresFactory;
 use Tenant\Postgres\RuntimePostgresBindingVerifier;
@@ -34,8 +48,10 @@ it('preserves BindingVerifier::verify(BindingVerificationInput) and separates Ru
     expect($params)->toHaveCount(1)
         ->and($params[0]->getType()?->__toString())->toBe(BindingVerificationInput::class)
         ->and(is_subclass_of(RuntimeBindingVerifier::class, BindingVerifier::class))->toBeTrue()
+        ->and(is_subclass_of(RuntimeConnectionVerifier::class, RuntimeBindingVerifier::class))->toBeTrue()
         ->and(is_subclass_of(ManagementBindingVerifier::class, BindingVerifier::class))->toBeTrue()
-        ->and(is_subclass_of(RuntimePostgresBindingVerifier::class, RuntimeBindingVerifier::class))->toBeTrue()
+        ->and(is_subclass_of(ResourceBindings::class, ManagementBindingVerifier::class))->toBeTrue()
+        ->and(is_subclass_of(RuntimePostgresBindingVerifier::class, RuntimeConnectionVerifier::class))->toBeTrue()
         ->and(is_subclass_of(PostgresBindingVerifier::class, ManagementBindingVerifier::class))->toBeTrue()
         ->and(is_subclass_of(PhysicalAccessFactory::class, FacetAccessFactory::class))->toBeTrue();
 });
@@ -141,7 +157,7 @@ it('allows pooled 6432 runtime route vs 5432 catalog and secondary cluster hosts
         ]),
     );
     // Reaches physical verify stage (fails on fake catalog PDO rather than frozenRoute).
-    expect(static fn () => $pooledBindings->verify($verifyInput))
+    expect(static fn (): VerifiedBinding => $pooledBindings->verify($verifyInput))
         ->toThrow(BindingMismatch::class);
 
     // PR-T2C: secondary cluster_id host passes route freezing when ClusterRouteCatalog is supplied.
@@ -159,11 +175,11 @@ it('allows pooled 6432 runtime route vs 5432 catalog and secondary cluster hosts
         'database' => $row->database_name,
     ], $anchor, $clusters);
 
-    expect(static fn () => $multiClusterBindings->verify($verifyInput))
+    expect(static fn (): VerifiedBinding => $multiClusterBindings->verify($verifyInput))
         ->toThrow(BindingMismatch::class);
 });
 
-it('executes zero central queries in RuntimePostgresBindingVerifier and rejects stale claims or tampering', function (): void {
+it('executes zero central queries in RuntimePostgresBindingVerifier and rejects stale claims, privileged roles, or tampering', function (): void {
     $pair = sodium_crypto_sign_keypair();
     $b64Url = static fn (string $raw): string => rtrim(strtr(base64_encode($raw), '+/', '-_'), '=');
     $trustedKeys = ['k1' => $b64Url(sodium_crypto_sign_publickey($pair))];
@@ -174,17 +190,68 @@ it('executes zero central queries in RuntimePostgresBindingVerifier and rejects 
     $sqlitePdo->exec('CREATE TABLE tenant_binding (protocol text, owner_id text, resource_ref text, incarnation text, recovery_generation text)');
     $sqlitePdo->exec("INSERT INTO tenant_binding VALUES ('tenant.binding/1', 'tenant-postgres', 'pg:res-1', 'inc-1', 'gen-1')");
 
-    $rewrittenPdo = new class($sqlitePdo) extends PDO
+    $makeBoolStmt = static fn (string $column, bool $value): PDOStatement => new class($column, $value) extends PDOStatement
     {
-        public function __construct(private readonly PDO $inner) {}
+        public function __construct(private readonly string $column, private readonly bool $value) {}
+
+        public function fetch(int $mode = PDO::FETCH_DEFAULT, int $cursorOrientation = PDO::FETCH_ORI_NEXT, int $cursorOffset = 0): mixed
+        {
+            return [$this->column => $this->value];
+        }
+    };
+
+    $makeMockPgPdo = (static fn (PDO $sqlitePdo, bool $privileged = false, bool $writable = false, string $firstSchema = 'pg_catalog', bool $persistent = false): PDO => new class($sqlitePdo, $privileged, $writable, $firstSchema, $persistent, $makeBoolStmt) extends PDO
+    {
+        /** @var list<string> */
+        public array $executed = [];
+
+        /** @param Closure(string, bool): PDOStatement $makeBoolStmt */
+        public function __construct(
+            private readonly PDO $inner,
+            private readonly bool $privileged,
+            private readonly bool $writable,
+            private readonly string $firstSchema,
+            private readonly bool $persistent,
+            private readonly Closure $makeBoolStmt,
+        ) {
+            parent::__construct('sqlite::memory:');
+        }
+
+        public function getAttribute(int $attribute): mixed
+        {
+            return match ($attribute) {
+                PDO::ATTR_DRIVER_NAME => 'pgsql',
+                PDO::ATTR_PERSISTENT => $this->persistent,
+                default => $this->inner->getAttribute($attribute),
+            };
+        }
+
+        public function exec(string $statement): int|false
+        {
+            $this->executed[] = $statement;
+
+            return 0;
+        }
 
         public function query(string $query, ?int $fetchMode = null, mixed ...$fetchModeArgs): PDOStatement|false
         {
+            if (str_contains($query, 'pg_catalog.current_schemas')) {
+                return $this->inner->query("SELECT '{$this->firstSchema}' AS first_schema");
+            }
+            if (str_contains($query, 'AS privileged')) {
+                return ($this->makeBoolStmt)('privileged', $this->privileged);
+            }
+            if (str_contains($query, 'AS writable')) {
+                return ($this->makeBoolStmt)('writable', $this->writable);
+            }
+
             $mapped = str_replace('public.tenant_binding', 'tenant_binding', $query);
 
             return $this->inner->query($mapped);
         }
-    };
+    });
+
+    $rewrittenPdo = $makeMockPgPdo($sqlitePdo);
 
     $signed = SignedRouteDescriptor::sign(
         resourceRef: 'pg:res-1',
@@ -229,14 +296,52 @@ it('executes zero central queries in RuntimePostgresBindingVerifier and rejects 
 
     expect($verified->ownerId)->toBe('tenant-postgres')
         ->and($verified->recoveryGeneration)->toBe('gen-1')
-        ->and($seenRoute['options'][PDO::ATTR_PERSISTENT] ?? null)->toBeFalse();
+        ->and($seenRoute['options'][PDO::ATTR_PERSISTENT] ?? null)->toBeFalse()
+        ->and($rewrittenPdo->executed)->toBe(['SET search_path TO "public", "pg_temp"', 'RESET search_path']);
 
-    expect(static fn () => $verifier->verify(new BindingVerificationInput(
+    // Direct admitted-connection verification runs against the provided PDO without clobbering search_path.
+    $admittedPdo = $makeMockPgPdo($sqlitePdo);
+    $admittedVerified = $verifier->verifyConnection(new BindingVerificationInput(
+        new BindingExpectation('pg:res-1', 'inc-1', 'rev-1'),
+        $access,
+    ), $admittedPdo);
+    expect($admittedVerified->ownerId)->toBe('tenant-postgres')
+        ->and($admittedPdo->executed)->toBe([]);
+
+    // Reject privileged/writable roles, pg_temp first, and persistent PDO on runtime verification.
+    foreach ([
+        'privileged' => $makeMockPgPdo($sqlitePdo, privileged: true),
+        'writable' => $makeMockPgPdo($sqlitePdo, writable: true),
+        'persistent' => $makeMockPgPdo($sqlitePdo, persistent: true),
+    ] as $badPdo) {
+        $badVerifier = PostgresFactory::runtimeVerifier(
+            trustedKeys: $trustedKeys,
+            connector: static fn (array $connRoute): PDO => $badPdo,
+            clock: static fn (): int => 1500,
+            expectedRecoveryGeneration: 'gen-1',
+        );
+        expect(static fn (): VerifiedBinding => $badVerifier->verify(new BindingVerificationInput(
+            new BindingExpectation('pg:res-1', 'inc-1', 'rev-1'),
+            $access,
+        )))->toThrow(BindingMismatch::class)
+            ->and(static fn (): VerifiedBinding => $verifier->verifyConnection(new BindingVerificationInput(
+                new BindingExpectation('pg:res-1', 'inc-1', 'rev-1'),
+                $access,
+            ), $badPdo))->toThrow(BindingMismatch::class);
+    }
+
+    $pgTempFirstPdo = $makeMockPgPdo($sqlitePdo, firstSchema: 'pg_temp_7');
+    expect(static fn (): VerifiedBinding => $verifier->verifyConnection(new BindingVerificationInput(
+        new BindingExpectation('pg:res-1', 'inc-1', 'rev-1'),
+        $access,
+    ), $pgTempFirstPdo))->toThrow(BindingMismatch::class);
+
+    expect(static fn (): VerifiedBinding => $verifier->verify(new BindingVerificationInput(
         new BindingExpectation('pg:res-1', 'inc-stale', 'rev-1'),
         $access,
     )))->toThrow(BindingMismatch::class);
 
-    expect(static fn () => $verifier->verify(new BindingVerificationInput(
+    expect(static fn (): VerifiedBinding => $verifier->verify(new BindingVerificationInput(
         new BindingExpectation('pg:res-1', 'inc-1', 'rev-stale'),
         $access,
     )))->toThrow(BindingMismatch::class);
@@ -247,13 +352,13 @@ it('executes zero central queries in RuntimePostgresBindingVerifier and rejects 
         clock: static fn (): int => 1500,
         expectedRecoveryGeneration: 'gen-2',
     );
-    expect(static fn () => $mismatchGenVerifier->verify(new BindingVerificationInput(
+    expect(static fn (): VerifiedBinding => $mismatchGenVerifier->verify(new BindingVerificationInput(
         new BindingExpectation('pg:res-1', 'inc-1', 'rev-1'),
         $access,
     )))->toThrow(BindingMismatch::class);
 
     $missingSignedRoute = (new PhysicalAccessFactory)->fromRoute($route);
-    expect(static fn () => $verifier->verify(new BindingVerificationInput(
+    expect(static fn (): VerifiedBinding => $verifier->verify(new BindingVerificationInput(
         new BindingExpectation('pg:res-1', 'inc-1', 'rev-1'),
         $missingSignedRoute,
     )))->toThrow(BindingMismatch::class);
@@ -417,7 +522,7 @@ it('refuses dropUnactivated when pg_prepared_xacts, pg_replication_slots, or pg_
     );
     $admission = new Admission(static fn (string $purpose, string $target): bool => $target === 'pg:res-row-1');
 
-    expect(static fn () => $journal->dropUnactivated('pg:res-row-1', 'inc-1', $claimKey, $admission, '16401'))
+    expect(static fn (): OperationReceipt => $journal->dropUnactivated('pg:res-row-1', 'inc-1', $claimKey, $admission, '16401'))
         ->toThrow(ResourceQuarantined::class)
         ->and($afterDropReached)->toBeFalse();
 })->with([
@@ -425,3 +530,392 @@ it('refuses dropUnactivated when pg_prepared_xacts, pg_replication_slots, or pg_
     'pg_replication_slots',
     'pg_subscription',
 ]);
+
+it('resolves management port independently (5432 default vs 6432 runtime) in PostgresBindingVerifier', function (): void {
+    $sqlite = new PDO('sqlite::memory:');
+    $sqlite->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $conn = new SQLiteConnection($sqlite, ':memory:', '', ['driver' => 'pgsql', 'host' => '127.0.0.1', 'port' => 5432, 'database' => 'central']);
+
+    $schema = $conn->getSchemaBuilder();
+    $schema->create('tenant_pg_resources', static function (Blueprint $table): void {
+        $table->string('id')->primary();
+        $table->string('cluster_id');
+        $table->integer('template_version');
+        $table->string('status');
+        $table->string('deleted_at')->nullable();
+        $table->string('resource_ref')->unique();
+        $table->string('incarnation');
+        $table->string('database_name')->unique();
+        $table->string('route_revision');
+        $table->string('recovery_generation');
+    });
+    $conn->table('tenant_pg_resources')->insert([
+        'id' => 'r1',
+        'cluster_id' => 'cluster-2',
+        'template_version' => 1,
+        'status' => 'ready',
+        'deleted_at' => null,
+        'resource_ref' => 'pg:r1',
+        'incarnation' => 'inc-1',
+        'database_name' => 'acc_cluster2',
+        'route_revision' => 'rev-1',
+        'recovery_generation' => 'gen-1',
+    ]);
+
+    $clusters = new ClusterRouteCatalog([
+        new ClusterRoute(
+            clusterId: 'cluster-2',
+            managementRoute: [
+                'driver' => 'pgsql',
+                'host' => 'mgmt-c2.internal',
+                // Intentionally omit 'port' to verify 5432 default is resolved independently of runtime's 6432.
+                'username' => 'mgmt_user',
+                'password' => 'secret',
+            ],
+            runtimeRoute: [
+                'driver' => 'pgsql',
+                'host' => 'pool-c2.internal',
+                'port' => 6432,
+                'sslmode' => 'verify-full',
+                'username' => 'runtime_user',
+                'password' => 'secret',
+            ],
+        ),
+    ]);
+
+    $runtimeRoute = [
+        'driver' => 'pgsql',
+        'host' => 'pool-c2.internal',
+        'port' => 6432,
+        'sslmode' => 'verify-full',
+        'database' => 'acc_cluster2',
+        'username' => 'runtime_user',
+        'password' => 'secret',
+    ];
+
+    $bindingSqlite = new PDO('sqlite::memory:');
+    $bindingSqlite->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $bindingSqlite->exec('CREATE TABLE tenant_binding (protocol text, owner_id text, resource_ref text, incarnation text, recovery_generation text)');
+    $bindingSqlite->exec("INSERT INTO tenant_binding VALUES ('tenant.binding/1', 'tenant-postgres', 'pg:r1', 'inc-1', 'gen-1')");
+
+    $mockPgPdo = new class($bindingSqlite) extends PDO
+    {
+        /** @var list<string> */
+        public array $executed = [];
+
+        public function __construct(private readonly PDO $inner)
+        {
+            parent::__construct('sqlite::memory:');
+        }
+
+        public function exec(string $statement): int|false
+        {
+            $this->executed[] = $statement;
+
+            return 0;
+        }
+
+        public function query(string $query, ?int $fetchMode = null, mixed ...$fetchModeArgs): PDOStatement|false
+        {
+            if (str_contains($query, 'AS privileged') || str_contains($query, 'AS writable')) {
+                $col = str_contains($query, 'AS privileged') ? 'privileged' : 'writable';
+
+                return new class($col) extends PDOStatement
+                {
+                    public function __construct(private readonly string $col) {}
+
+                    public function fetch(int $mode = PDO::FETCH_DEFAULT, int $cursorOrientation = PDO::FETCH_ORI_NEXT, int $cursorOffset = 0): mixed
+                    {
+                        return [$this->col => false];
+                    }
+                };
+            }
+
+            return $this->inner->query(str_replace('public.tenant_binding', 'tenant_binding', $query));
+        }
+    };
+
+    $capturedConnectRoute = null;
+    $verifier = new PostgresBindingVerifier(
+        catalog: $conn,
+        routeFor: static fn (object $row): array => $runtimeRoute,
+        clusters: $clusters,
+        connector: static function (array $route) use (&$capturedConnectRoute, $mockPgPdo): PDO {
+            $capturedConnectRoute = $route;
+
+            return $mockPgPdo;
+        },
+    );
+
+    $verified = $verifier->verify(new BindingVerificationInput(
+        new BindingExpectation('pg:r1', 'inc-1', 'rev-1'),
+        new PhysicalAccess($runtimeRoute),
+    ));
+
+    expect($verified->ownerId)->toBe('tenant-postgres')
+        ->and($capturedConnectRoute)->toBeArray()
+        ->and($capturedConnectRoute['host'] ?? null)->toBe('mgmt-c2.internal')
+        ->and($capturedConnectRoute['port'] ?? null)->toBe(5432)
+        ->and(array_key_exists('sslmode', $capturedConnectRoute))->toBeFalse()
+        ->and($mockPgPdo->executed)->toBe(['SET search_path TO "public", "pg_temp"', 'RESET search_path']);
+});
+
+it('fences the target DDL session in TemplateClonePostgreSQLManager when using a cluster management route', function (): void {
+    $catalogSqlite = new PDO('sqlite::memory:');
+    $catalogSqlite->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $targetSqlite = new PDO('sqlite::memory:');
+    $targetSqlite->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+
+    $templateUuid = '12121212-1212-4212-8212-121212121212';
+    $clusterUuid = '11111111-1111-4111-8111-111111111111';
+
+    $makePgMock = static function (PDO $sqlite, array $config, bool $loseLockAfterAcquire = false) use (&$trace): Connection {
+        return new class($sqlite, $config, $loseLockAfterAcquire, $trace) extends SQLiteConnection
+        {
+            /** @var array<string, bool> */
+            public array $locks = [];
+
+            public int $execCount = 0;
+
+            private ?PDO $wrappedPdo = null;
+
+            /** @param array<string, mixed> $config
+             *  @param list<string> $trace */
+            public function __construct(
+                PDO $pdo,
+                array $config,
+                private readonly bool $loseLockAfterAcquire,
+                public array &$trace,
+            ) {
+                parent::__construct($pdo, ':memory:', '', $config);
+            }
+
+            public function getPdo(): PDO
+            {
+                if ($this->wrappedPdo !== null) {
+                    return $this->wrappedPdo;
+                }
+
+                $outer = $this;
+                $innerPdo = parent::getPdo();
+
+                return $this->wrappedPdo = new class($outer, $innerPdo) extends PDO
+                {
+                    public function __construct(private readonly object $conn, private readonly PDO $inner)
+                    {
+                        parent::__construct('sqlite::memory:');
+                    }
+
+                    public function prepare(string $query, array $options = []): PDOStatement|false
+                    {
+                        return $this->inner->prepare($query, $options);
+                    }
+
+                    public function beginTransaction(): bool
+                    {
+                        return $this->inner->beginTransaction();
+                    }
+
+                    public function commit(): bool
+                    {
+                        return $this->inner->commit();
+                    }
+
+                    public function rollBack(): bool
+                    {
+                        return $this->inner->rollBack();
+                    }
+
+                    public function exec(string $statement): int|false
+                    {
+                        if (str_starts_with($statement, 'CREATE DATABASE')) {
+                            $this->conn->execCount++;
+                            $this->conn->trace[] = 'exec:'.$statement;
+
+                            return 0;
+                        }
+
+                        return $this->inner->exec($statement);
+                    }
+
+                    public function inTransaction(): bool
+                    {
+                        return $this->inner->inTransaction();
+                    }
+                };
+            }
+
+            public function selectOne($query, $bindings = [], $useReadPdo = true)
+            {
+                if (str_contains($query, 'FROM pg_locks')) {
+                    $key = (string) ($bindings[0] ?? '');
+
+                    return (object) ['held' => ($this->locks[$key] ?? false) && ! $this->loseLockAfterAcquire];
+                }
+                if (str_contains($query, 'pg_backend_pid()')) {
+                    return (object) ['pid' => $this->getConfig('host') === 'cell01' ? 101 : 202];
+                }
+                if (str_contains($query, 'pg_try_advisory_lock')) {
+                    $key = (string) ($bindings[0] ?? '');
+                    $this->locks[$key] = true;
+                    $this->trace[] = $this->getConfig('host').':try_lock:'.$key;
+
+                    return (object) ['locked' => true];
+                }
+                if (str_contains($query, 'FROM pg_database')) {
+                    return null;
+                }
+
+                return parent::selectOne($query, $bindings, $useReadPdo);
+            }
+
+            public function select($query, $bindings = [], $useReadPdo = true, array $fetchUsing = [])
+            {
+                if (str_contains($query, 'pg_advisory_xact_lock(')) {
+                    return [(object) ['pg_advisory_xact_lock' => '']];
+                }
+                if (str_contains($query, 'pg_advisory_lock(')) {
+                    $key = (string) ($bindings[0] ?? '');
+                    $this->locks[$key] = true;
+                    $this->trace[] = $this->getConfig('host').':lock:'.$key;
+
+                    return [(object) ['pg_advisory_lock' => '']];
+                }
+                if (str_contains($query, 'pg_advisory_unlock(')) {
+                    $key = (string) ($bindings[0] ?? '');
+                    $this->locks[$key] = false;
+                    $this->trace[] = $this->getConfig('host').':unlock:'.$key;
+
+                    return [(object) ['pg_advisory_unlock' => true]];
+                }
+
+                return parent::select($query, $bindings, $useReadPdo, $fetchUsing);
+            }
+        };
+    };
+
+    $trace = [];
+    $catalog = $makePgMock($catalogSqlite, ['driver' => 'pgsql', 'host' => 'cell01', 'port' => 5432, 'database' => 'central']);
+    $schema = $catalog->getSchemaBuilder();
+    $schema->create('tenant_pg_templates', static function (Blueprint $table): void {
+        $table->string('id')->primary();
+        $table->integer('version');
+        $table->string('status');
+        $table->string('db_name');
+        $table->string('schema_hash');
+    });
+    $schema->create('tenant_pg_clusters', static function (Blueprint $table): void {
+        $table->string('id')->primary();
+        $table->string('status');
+        $table->integer('template_version');
+    });
+
+    $serializer = new SchemaCatalogueSerializer;
+    $tplDbConn = new class(new PDO('sqlite::memory:')) extends SQLiteConnection
+    {
+        public function select($query, $bindings = [], $useReadPdo = true, array $fetchUsing = []): array
+        {
+            return [];
+        }
+    };
+    $schemaHash = $serializer->hash($tplDbConn);
+    $pair = sodium_crypto_sign_keypair();
+    $encode = static fn (string $raw): string => rtrim(strtr(base64_encode($raw), '+/', '-_'), '=');
+    $payload = ['template_id' => $templateUuid, 'template_version' => 1, 'canonical_schema_sha256' => $schemaHash];
+    $encoded = $serializer->encode($payload);
+    $signature = $encode(sodium_crypto_sign_detached("tenant-template-manifest/v1\0".$encoded, sodium_crypto_sign_secretkey($pair)));
+    $trust = new TemplateTrust(
+        [$templateUuid => ['payload' => $payload, 'signature' => $signature, 'trusted_key_id' => 'k1']],
+        ['k1' => $encode(sodium_crypto_sign_publickey($pair))],
+    );
+    $catalog->table('tenant_pg_templates')->insert([
+        'id' => $templateUuid,
+        'version' => 1,
+        'status' => 'ready',
+        'db_name' => 'tpl_gold',
+        'schema_hash' => $schemaHash,
+    ]);
+    $catalog->table('tenant_pg_clusters')->insert([
+        'id' => $clusterUuid,
+        'status' => 'active',
+        'template_version' => 1,
+    ]);
+
+    $resolver = new class($catalog) implements ConnectionResolverInterface
+    {
+        public function __construct(private readonly Connection $catalog) {}
+
+        public function connection($name = null): Connection
+        {
+            return $this->catalog;
+        }
+
+        public function getDefaultConnection(): string
+        {
+            return 'pgsql';
+        }
+
+        public function setDefaultConnection($name): void {}
+    };
+
+    $connFactory = new class($tplDbConn) extends ConnectionFactory
+    {
+        public function __construct(private readonly Connection $tplDb)
+        {
+            parent::__construct(new Container);
+        }
+
+        public function make(array $config, $name = null): Connection
+        {
+            return $this->tplDb;
+        }
+    };
+
+    $integrity = new TemplateIntegrityVerifier('pgsql', $serializer, new TemplateIntegrityLock, $trust, $resolver, $connFactory);
+    $snapshot = new ResourceSnapshot('pg:1', 'inc:1', 1, $clusterUuid, 'acc_target_1');
+
+    // Happy path: target DDL session acquires both PhysicalFence and template lock on cell02 before CREATE DATABASE.
+    $targetHealthy = $makePgMock($targetSqlite, ['driver' => 'pgsql', 'host' => 'cell02', 'port' => 5432, 'database' => 'postgres']);
+    $cloner = new TemplateClonePostgreSQLManager(
+        $catalog,
+        $integrity,
+        static function (): void {},
+        static function (): void {},
+        static function (): void {},
+        ['driver' => 'pgsql', 'host' => 'cell02', 'port' => 5432, 'database' => 'postgres', 'username' => 'mgmt', 'password' => 'secret'],
+        static fn (): Connection => $targetHealthy,
+    );
+    expect($cloner->createOrVerify($snapshot, 'tpl_gold'))->toBeTrue()
+        ->and($trace)->toContain('cell02:try_lock:tenant:physical:acc_target_1')
+        ->and($trace)->toContain('cell02:lock:tenant-template-integrity:'.$templateUuid)
+        ->and($trace)->toContain('cell02:unlock:tenant-template-integrity:'.$templateUuid)
+        ->and($trace)->toContain('cell02:unlock:tenant:physical:acc_target_1');
+
+    // Lost target fence prevents CREATE DATABASE with OperationUnknown.
+    $targetLostFence = $makePgMock($targetSqlite, ['driver' => 'pgsql', 'host' => 'cell02', 'port' => 5432, 'database' => 'postgres'], loseLockAfterAcquire: true);
+    $clonerLostTarget = new TemplateClonePostgreSQLManager(
+        $catalog,
+        $integrity,
+        static function (): void {},
+        static function (): void {},
+        static function (): void {},
+        ['driver' => 'pgsql', 'host' => 'cell02', 'port' => 5432, 'database' => 'postgres', 'username' => 'mgmt', 'password' => 'secret'],
+        static fn (): Connection => $targetLostFence,
+    );
+    expect(static fn (): bool => $clonerLostTarget->createOrVerify($snapshot, 'tpl_gold'))
+        ->toThrow(OperationUnknown::class)
+        ->and($targetLostFence->execCount)->toBe(0);
+});
+
+it('never executes raw SET search_path TO public in management paths', function (): void {
+    $srcRoot = dirname(__DIR__, 2).'/src';
+    foreach ([
+        '/Internal/Binding/PostgresBindingVerifier.php',
+        '/Internal/Database/MarkerWriter.php',
+        '/RecoveryOperator.php',
+    ] as $file) {
+        $content = (string) file_get_contents($srcRoot.$file);
+        expect($content)->not->toContain('SET search_path TO public')
+            ->and($content)->toContain('SchemaSearchPath::default()->apply(');
+    }
+});

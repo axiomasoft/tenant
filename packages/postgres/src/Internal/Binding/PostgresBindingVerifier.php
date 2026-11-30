@@ -22,19 +22,22 @@ use Tenant\Postgres\Data\Binding\PhysicalAccess;
 use Tenant\Postgres\Internal\Database\DbRow;
 use Tenant\Postgres\Internal\Database\PostgresRoute;
 use Tenant\Postgres\Internal\Recovery\AnchorHistory;
+use Tenant\Postgres\SchemaSearchPath;
 use Throwable;
 
 /** PG management/provisioning owner tenant.binding/1 verification against central tenant_pg_resources. */
 #[Internal]
 final readonly class PostgresBindingVerifier implements ManagementBindingVerifier
 {
-    /** @param Closure(object): array<string, mixed> $routeFor Current owner route, never caller-provided credentials. */
+    /** @param Closure(object): array<string, mixed> $routeFor Current owner route, never caller-provided credentials.
+     *  @param (Closure(array<string, mixed>): PDO)|null $connector */
     public function __construct(
         private Connection $catalog,
         private Closure $routeFor,
         private ?RecoveryAnchor $anchor = null,
         private bool $maintenance = false,
         private ?ClusterRouteCatalog $clusters = null,
+        private ?Closure $connector = null,
     ) {}
 
     #[Override]
@@ -70,64 +73,32 @@ final readonly class PostgresBindingVerifier implements ManagementBindingVerifie
             if ($this->clusters !== null) {
                 $this->assertMatchesClusterCatalog($row, $route);
                 $mgmt = $this->clusters->managementRouteFor(DbRow::str($row, 'cluster_id'), DbRow::str($row, 'database_name'));
-                $connectRoute['host'] = $mgmt['host'] ?? $connectRoute['host'];
-                $connectRoute['port'] = $mgmt['port'] ?? ($connectRoute['port'] ?? 5432);
+                $mgmtHost = $mgmt['host'] ?? null;
+                if (! is_string($mgmtHost) || $mgmtHost === '') {
+                    throw new RuntimeException('Management route host missing.');
+                }
+                $connectRoute['host'] = $mgmtHost;
+                $connectRoute['port'] = $mgmt['port'] ?? 5432;
                 foreach (['sslmode', 'sslcert', 'sslkey', 'sslrootcert'] as $tlsKey) {
                     if (array_key_exists($tlsKey, $mgmt)) {
                         $connectRoute[$tlsKey] = $mgmt[$tlsKey];
+                    } else {
+                        unset($connectRoute[$tlsKey]);
                     }
                 }
             }
-            $pdo = (new PostgresConnector)->connect($connectRoute);
+            $pdo = $this->connector !== null
+                ? ($this->connector)($connectRoute)
+                : (new PostgresConnector)->connect($connectRoute);
             try {
-                $pdo->exec('SET search_path TO public');
-                $roleStmt = $pdo->query("SELECT EXISTS (SELECT 1 FROM pg_roles WHERE (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls) AND (pg_has_role(current_user,oid,'MEMBER') OR pg_has_role(session_user,oid,'MEMBER'))) AS privileged");
-                $role = $roleStmt !== false ? $roleStmt->fetch(PDO::FETCH_ASSOC) : false;
-                if (! is_array($role) || ! in_array($role['privileged'] ?? null, [false, 'f'], true)) {
-                    throw new RuntimeException('Privileged runtime role.');
-                }
-                // A lowered startup role and NOINHERIT membership can hide privileges
-                // available through SET ROLE. Inspect every reachable role, including
-                // column grants and ownership that can restore revoked privileges.
-                $privStmt = $pdo->query(<<<'SQL'
-                    SELECT EXISTS (
-                        SELECT 1 FROM pg_roles AS runtime_role
-                        WHERE (pg_has_role(current_user, runtime_role.oid, 'MEMBER')
-                            OR pg_has_role(session_user, runtime_role.oid, 'MEMBER'))
-                        AND (
-                            has_table_privilege(runtime_role.oid, 'public.tenant_binding', 'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
-                            OR has_any_column_privilege(runtime_role.oid, 'public.tenant_binding', 'INSERT,UPDATE,REFERENCES')
-                            OR has_schema_privilege(runtime_role.oid, 'public', 'CREATE')
-                            OR has_database_privilege(runtime_role.oid, current_database(), 'CREATE')
-                            OR EXISTS (
-                                SELECT 1 FROM pg_class AS relation
-                                JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
-                                WHERE relation.oid = 'public.tenant_binding'::regclass
-                                    AND runtime_role.oid IN (relation.relowner, namespace.nspowner)
-                            )
-                            OR EXISTS (
-                                SELECT 1 FROM pg_database
-                                WHERE datname = current_database() AND datdba = runtime_role.oid
-                            )
-                        )
-                    ) AS writable
-                    SQL);
-                $privileges = $privStmt !== false ? $privStmt->fetch(PDO::FETCH_ASSOC) : false;
-                if (! is_array($privileges) || ! in_array($privileges['writable'] ?? null, [false, 'f'], true)) {
-                    throw new RuntimeException('Runtime role can mutate binding or create schema objects.');
-                }
-                $markerStmt = $pdo->query('SELECT protocol,owner_id,resource_ref,incarnation,recovery_generation FROM public.tenant_binding');
-                $markers = $markerStmt !== false ? $markerStmt->fetchAll(PDO::FETCH_ASSOC) : false;
+                SchemaSearchPath::default()->apply($pdo);
+                PostgresBindingChecks::verifyPdo($pdo, $expected->resourceRef, $expected->incarnation, $recoveryGeneration);
             } finally {
                 try {
-                    $pdo->exec('RESET search_path');
+                    SchemaSearchPath::reset($pdo);
                 } catch (Throwable) {
                 }
                 $pdo = null;
-            }
-            $marker = ['protocol' => 'tenant.binding/1', 'owner_id' => 'tenant-postgres', 'resource_ref' => $expected->resourceRef, 'incarnation' => $expected->incarnation, 'recovery_generation' => $recoveryGeneration];
-            if ($markers !== [$marker]) {
-                throw new RuntimeException('Instance marker mismatch.');
             }
 
             return new VerifiedBinding($expected, 'tenant-postgres', $recoveryGeneration);

@@ -9,9 +9,11 @@ use DateTimeImmutable;
 use Illuminate\Container\Container;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Connectors\ConnectionFactory;
+use Illuminate\Database\Connectors\PostgresConnector;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Str;
 use Packman\Attributes\Internal;
+use PDO;
 use Tenant\Exceptions\ArchiveUnverified;
 use Tenant\Exceptions\Context\ContextUnavailable;
 use Tenant\Exceptions\OriginalOperationMissing;
@@ -41,6 +43,7 @@ use Tenant\Postgres\Internal\Recovery\PhysicalFence;
 use Tenant\Postgres\OperationKey;
 use Tenant\Postgres\OperationReceipt;
 use Tenant\Postgres\OperationRef;
+use Tenant\Postgres\SchemaSearchPath;
 use Throwable;
 
 /** Export/verify/DROP sequence using original receipts and pinned DDL fencing. */
@@ -145,6 +148,7 @@ final readonly class LifecycleJournal
         }
 
         $initialStatus = DbRow::str($initialResource, 'status');
+        $initialGeneration = DbRow::str($initialResource, 'recovery_generation');
         $resumableDelete = $initialStatus === 'deleting'
             && $existingOp !== null
             && in_array(DbRow::str($existingOp, 'status'), ['running', 'unknown'], true);
@@ -160,9 +164,13 @@ final readonly class LifecycleJournal
             $clusterId,
             $expectedDatabaseOid,
             $compKeyHash,
+            $initialGeneration,
         ): OperationReceipt {
             $catalogFence();
             $generation = $this->anchor !== null ? $this->history() : null;
+            if ($generation !== null && $initialGeneration !== $generation) {
+                throw new ResourceQuarantined('Stale recovery generation.');
+            }
 
             return $this->withTargetConnection($clusterId, function (Connection $target) use (
                 $catalogFence,
@@ -174,6 +182,7 @@ final readonly class LifecycleJournal
                 $expectedDatabaseOid,
                 $compKeyHash,
                 $generation,
+                $initialGeneration,
             ): OperationReceipt {
                 $runWork = function (Closure $targetFence) use (
                     $catalogFence,
@@ -186,6 +195,7 @@ final readonly class LifecycleJournal
                     $expectedDatabaseOid,
                     $compKeyHash,
                     $generation,
+                    $initialGeneration,
                 ): OperationReceipt {
                     $assertBothFences = static function () use ($catalogFence, $targetFence): void {
                         $catalogFence();
@@ -203,9 +213,11 @@ final readonly class LifecycleJournal
                         if ($expectedDatabaseOid !== null && $liveOid !== $expectedDatabaseOid) {
                             throw new ClaimUnavailable('Physical database OID does not match original unactivated database.');
                         }
+                        $this->assertClusterDatabaseSafe($target, $databaseName, $liveOid);
+                        $this->verifyTargetMarker($clusterId, $databaseName, $resourceRef, $incarnation, $generation ?? $initialGeneration);
                     }
 
-                    /** @var array{opId: string, done: ?OperationReceipt} $claimed */
+                    /** @var array{opId: string, done: ?OperationReceipt, generation: string} $claimed */
                     $claimed = $this->connection->transaction(function () use (
                         $resourceRef,
                         $incarnation,
@@ -243,7 +255,11 @@ final readonly class LifecycleJournal
                                     throw new ClaimUnavailable('Original database OID differs on compensation retry.');
                                 }
 
-                                return ['opId' => DbRow::str($existingOp, 'id'), 'done' => $this->receipt($existingOp)];
+                                return [
+                                    'opId' => DbRow::str($existingOp, 'id'),
+                                    'done' => $this->receipt($existingOp),
+                                    'generation' => DbRow::str($resource, 'recovery_generation'),
+                                ];
                             }
 
                             throw new ContextUnavailable;
@@ -375,6 +391,10 @@ final readonly class LifecycleJournal
                             $this->table()->insert($row);
                         }
 
+                        if (DbRow::str($provision, 'status') === 'accepted') {
+                            $this->closeProvisionAttempt($provision);
+                        }
+
                         $updated = $this->connection->table('tenant_pg_resources')
                             ->where('id', $resourceId)
                             ->whereIn('status', ['provisioning', 'deleting'])
@@ -385,7 +405,7 @@ final readonly class LifecycleJournal
                             throw new ResourceQuarantined('Concurrent activation or resource state change excluded unactivated drop.');
                         }
 
-                        return ['opId' => $opId, 'done' => null];
+                        return ['opId' => $opId, 'done' => null, 'generation' => $resourceGeneration];
                     });
 
                     if ($claimed['done'] !== null) {
@@ -424,6 +444,7 @@ final readonly class LifecycleJournal
 
                         if ($liveOid !== null) {
                             $this->assertSafeToDropUnactivated($target, $databaseName, $liveOid, $resourceRef, $incarnation);
+                            $this->verifyTargetMarker($clusterId, $databaseName, $resourceRef, $incarnation, $claimed['generation']);
 
                             $now = $this->databaseOn($target, $databaseName);
                             $nowOid = $now === null ? null : DbRow::raw($now, 'oid');
@@ -444,7 +465,7 @@ final readonly class LifecycleJournal
                             }
                         }
 
-                        return $this->publishUnactivatedDrop($opId, $resourceRef, $incarnation);
+                        return $this->publishUnactivatedDrop($opId, $resourceRef, $incarnation, $claimKey);
                     } catch (Throwable $e) {
                         try {
                             $this->markUnactivatedDropUnknown($opId);
@@ -454,11 +475,7 @@ final readonly class LifecycleJournal
                     }
                 };
 
-                if ($target === $this->connection) {
-                    return $runWork($catalogFence);
-                }
-
-                return new PhysicalFence($target)->run($databaseName, $runWork);
+                return PhysicalFence::runTarget($target, $this->connection, $databaseName, $runWork);
             });
         });
     }
@@ -750,11 +767,7 @@ final readonly class LifecycleJournal
                     }
                 };
 
-                if ($target === $this->connection) {
-                    return $runWork($catalogFence);
-                }
-
-                return new PhysicalFence($target)->run($rDatabaseName, $runWork);
+                return PhysicalFence::runTarget($target, $this->connection, $rDatabaseName, $runWork);
             });
         });
     }
@@ -801,13 +814,13 @@ final readonly class LifecycleJournal
         });
     }
 
-    private function publishUnactivatedDrop(string $opId, string $resourceRef, string $incarnation): OperationReceipt
+    private function publishUnactivatedDrop(string $opId, string $resourceRef, string $incarnation, OperationKey $claimKey): OperationReceipt
     {
         if ($this->anchor !== null) {
             $this->history();
         }
 
-        return $this->connection->transaction(function () use ($opId, $resourceRef, $incarnation): OperationReceipt {
+        return $this->connection->transaction(function () use ($opId, $resourceRef, $incarnation, $claimKey): OperationReceipt {
             $current = $this->table()->where('id', $opId)->lockForUpdate()->first();
             if ($current === null
                 || DbRow::str($current, 'kind') !== 'drop_unactivated'
@@ -824,6 +837,21 @@ final readonly class LifecycleJournal
                 || DbRow::str($resource, 'incarnation') !== $incarnation
                 || DbRow::str($resource, 'status') !== 'deleting') {
                 throw new ClaimUnavailable('Unactivated resource changed before publication.');
+            }
+
+            $provision = $this->connection->table('tenant_pg_provision_attempts')
+                ->where('key_hash', $claimKey->storageKey())
+                ->lockForUpdate()
+                ->first();
+            if ($provision === null
+                || DbRow::str($provision, 'resource_ref') !== $resourceRef
+                || DbRow::str($provision, 'incarnation') !== $incarnation
+                || DbRow::str($provision, 'cluster_id') !== DbRow::str($resource, 'cluster_id')
+                || DbRow::str($provision, 'database_name') !== DbRow::str($resource, 'database_name')) {
+                throw new ClaimConflict('Original provisioning claim mismatch before publication.');
+            }
+            if (in_array(DbRow::str($provision, 'status'), ['accepted', 'running', 'unknown'], true)) {
+                $this->closeProvisionAttempt($provision);
             }
 
             $receiptVersion = DbRow::int($current, 'receipt_version') + 1;
@@ -862,6 +890,25 @@ final readonly class LifecycleJournal
         });
     }
 
+    private function closeProvisionAttempt(object $provision): void
+    {
+        $changes = ['status' => 'cancelled'];
+        if (property_exists($provision, 'cancel_requested')) {
+            $changes['cancel_requested'] = true;
+        }
+        if (property_exists($provision, 'observed_effect')) {
+            $changes['observed_effect'] = 'quarantined';
+        }
+        if (property_exists($provision, 'receipt_version')) {
+            $changes['receipt_version'] = DbRow::int($provision, 'receipt_version') + 1;
+        }
+
+        $this->connection->table('tenant_pg_provision_attempts')
+            ->where('id', DbRow::str($provision, 'id'))
+            ->whereIn('status', ['accepted', 'running', 'unknown'])
+            ->update($changes);
+    }
+
     private function markUnactivatedDropUnknown(string $opId): void
     {
         $this->connection->transaction(function () use ($opId): void {
@@ -883,6 +930,19 @@ final readonly class LifecycleJournal
         string $resourceRef,
         string $incarnation,
     ): void {
+        $this->assertClusterDatabaseSafe($target, $databaseName, $liveOid);
+
+        $resource = $this->connection->table('tenant_pg_resources')->where('resource_ref', $resourceRef)->first();
+        if ($resource === null
+            || DbRow::raw($resource, 'deleted_at') !== null
+            || DbRow::str($resource, 'incarnation') !== $incarnation
+            || DbRow::str($resource, 'status') !== 'deleting') {
+            throw new ResourceQuarantined('Target resource is no longer eligible for unactivated drop.');
+        }
+    }
+
+    private function assertClusterDatabaseSafe(Connection $target, string $databaseName, string $liveOid): void
+    {
         $db = $this->databaseOn($target, $databaseName);
         if ($db === null) {
             throw new ClaimUnavailable('Original database disappeared before safety checks.');
@@ -913,13 +973,55 @@ final readonly class LifecycleJournal
         if ($target->selectOne('SELECT 1 AS present FROM pg_catalog.pg_subscription WHERE subdbid = CAST(? AS oid) LIMIT 1', [$liveOid]) !== null) {
             throw new ResourceQuarantined('Refusing to drop database with active logical replication subscriptions.');
         }
+    }
 
-        $resource = $this->connection->table('tenant_pg_resources')->where('resource_ref', $resourceRef)->first();
-        if ($resource === null
-            || DbRow::raw($resource, 'deleted_at') !== null
-            || DbRow::str($resource, 'incarnation') !== $incarnation
-            || DbRow::str($resource, 'status') !== 'deleting') {
-            throw new ResourceQuarantined('Target resource is no longer eligible for unactivated drop.');
+    private function verifyTargetMarker(
+        string $clusterId,
+        string $databaseName,
+        string $resourceRef,
+        string $incarnation,
+        string $recoveryGeneration,
+    ): void {
+        if ($this->clusters !== null) {
+            $route = $this->clusters->managementRouteFor($clusterId, $databaseName);
+        } else {
+            $route = DbRow::configMap($this->connection);
+            $route['database'] = $databaseName;
+        }
+        $route = PostgresRoute::withConnectionDefaults($route, DbRow::configMap($this->connection));
+        if (! PostgresRoute::isDirect($route)) {
+            throw new ClaimUnavailable('Target management route must be direct and non-persistent.');
+        }
+
+        try {
+            $pdo = (new PostgresConnector)->connect($route);
+        } catch (Throwable $failure) {
+            throw new ClaimUnavailable('Target physical database marker could not be inspected: '.$failure->getMessage());
+        }
+
+        try {
+            SchemaSearchPath::default()->apply($pdo);
+            $stmt = $pdo->query('SELECT protocol, owner_id, resource_ref, incarnation, recovery_generation FROM public.tenant_binding');
+            $markers = $stmt !== false ? $stmt->fetchAll(PDO::FETCH_ASSOC) : false;
+        } catch (Throwable $failure) {
+            throw new ClaimUnavailable('Target physical database marker could not be verified: '.$failure->getMessage());
+        } finally {
+            try {
+                SchemaSearchPath::reset($pdo);
+            } catch (Throwable) {
+            }
+            $pdo = null;
+        }
+
+        $expectedMarker = [
+            'protocol' => 'tenant.binding/1',
+            'owner_id' => 'tenant-postgres',
+            'resource_ref' => $resourceRef,
+            'incarnation' => $incarnation,
+            'recovery_generation' => $recoveryGeneration,
+        ];
+        if ($markers !== [$expectedMarker]) {
+            throw new ClaimUnavailable('Target physical database marker does not match unactivated resource.');
         }
     }
 
@@ -1111,11 +1213,12 @@ final readonly class LifecycleJournal
             && (is_int($routePort) || is_string($routePort))
             && (is_int($catalogPort) || is_string($catalogPort))
             && (int) $routePort === (int) $catalogPort
-            && ($route['database'] ?? null) === ($catalogConfig['database'] ?? null)) {
+            && ($route['database'] ?? null) === ($catalogConfig['database'] ?? null)
+            && ($route['username'] ?? null) === ($catalogConfig['username'] ?? null)) {
             return $work($this->connection);
         }
 
-        $target = (new ConnectionFactory(new Container))->make($route, 'tenant-pg-cluster-lifecycle');
+        $target = new ConnectionFactory(new Container)->make($route, 'tenant-pg-cluster-lifecycle');
         try {
             if ($target->transactionLevel() !== 0) {
                 throw new ClaimUnavailable('Cluster lifecycle operation must run outside a transaction.');
