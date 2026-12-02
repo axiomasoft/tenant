@@ -13,6 +13,7 @@ use Illuminate\Database\DatabaseManager;
 use Illuminate\Session\SessionManager;
 use InvalidArgumentException;
 use LogicException;
+use Override;
 use Packman\Attributes\Internal;
 use Tenant\Composition\CompositionBuilder;
 use Tenant\Contracts\Context\ContextResolver;
@@ -21,15 +22,23 @@ use Tenant\Contracts\Runtime\Facility;
 use Tenant\Contracts\Runtime\ObservationSink;
 use Tenant\Contracts\Runtime\ParticipantFactory;
 use Tenant\Contracts\Verification\BindingVerifier;
+use Tenant\Contracts\Verification\FacetAccessFactory;
+use Tenant\Contracts\Verification\ManagementBindingVerifier;
+use Tenant\Contracts\Verification\RuntimeBindingVerifier;
+use Tenant\Contracts\Verification\RuntimeConnectionVerifier;
 use Tenant\Data\Composition\CapabilityId;
 use Tenant\Data\Composition\ParticipantDeclaration;
 use Tenant\Data\Context\ContextState;
 use Tenant\Data\Context\Purpose;
 use Tenant\Data\Context\Selection;
+use Tenant\Data\Verification\BindingVerificationInput;
+use Tenant\Data\Verification\VerifiedBinding;
 use Tenant\Exceptions\Context\ScopeRequired;
+use Tenant\Exceptions\TenantFailure;
 use Tenant\Exceptions\Verification\BindingMismatch;
 use Tenant\Laravel\Configuration\TenantOptions;
 use Tenant\Laravel\Contracts\Facilities\ResourceScope;
+use Tenant\Laravel\Data\ResourceDescriptor;
 use Tenant\Laravel\Internal\Configuration\FrameworkConfig;
 use Tenant\Laravel\Internal\Facilities\CacheFacility;
 use Tenant\Laravel\Internal\Facilities\DatabaseFacility;
@@ -40,7 +49,7 @@ use Tenant\Laravel\Internal\Facilities\SessionFacility;
 use Tenant\Laravel\Internal\Facilities\SessionGeneration;
 use Tenant\Runtime\SafeTenantRuntime;
 
-/** @internal Single owner construction; facilities are eagerly validated and acyclic. */
+/** @internal Single owner assembly; facilities are eagerly validated and acyclic. */
 #[Internal]
 final class LaravelRuntimeFactory
 {
@@ -54,7 +63,7 @@ final class LaravelRuntimeFactory
         $physical = $options->runtimeProfile === 'laravel-pg-database';
         $services = self::services($app);
         if ($physical) {
-            $verifier = FrameworkConfig::service($app, BindingVerifier::class, BindingVerifier::class);
+            $verifier = self::runtimeVerifier($app);
             $profiles = ['laravel-pg-database' => ['version' => 1, 'modes' => ['tenant', 'central'], 'requiredCapabilities' => ['tenant:database', 'tenant:binding-verification', 'tenant:scope-generation'], 'bindingCapability' => 'tenant:binding-verification']];
             array_unshift($services, ['id' => 'host:verifier', 'slot' => 'tenant:binding/default', 'spiVersion' => 1, 'service' => $verifier, 'capabilities' => ['tenant:binding-verification']]);
         } else {
@@ -112,6 +121,97 @@ final class LaravelRuntimeFactory
         $diagnostics = $app->bound('tenant.diagnostics') ? FrameworkConfig::service($app, 'tenant.diagnostics', DiagnosticSink::class) : null;
 
         return new SafeTenantRuntime(FrameworkConfig::service($app, ContextResolver::class, ContextResolver::class), $composition, $observers, $diagnostics);
+    }
+
+    public static function runtimeVerifier(ContainerContract $app): BindingVerifier
+    {
+        $contract = match (true) {
+            $app->bound(RuntimeConnectionVerifier::class) => RuntimeConnectionVerifier::class,
+            $app->bound(RuntimeBindingVerifier::class) => RuntimeBindingVerifier::class,
+            default => BindingVerifier::class,
+        };
+        $verifier = FrameworkConfig::service($app, $contract, $contract);
+
+        if ($verifier instanceof ManagementBindingVerifier) {
+            throw new TenantFailure('unsupported_capability');
+        }
+
+        if (! $verifier instanceof RuntimeBindingVerifier) {
+            return $verifier;
+        }
+
+        if (! $app->bound(FacetAccessFactory::class)) {
+            if ($verifier instanceof RuntimeConnectionVerifier) {
+                return $verifier;
+            }
+            throw new TenantFailure('unsupported_capability');
+        }
+
+        $accessFactory = FrameworkConfig::service($app, FacetAccessFactory::class, FacetAccessFactory::class);
+
+        if ($verifier instanceof RuntimeConnectionVerifier) {
+            return new class($verifier, $accessFactory) implements RuntimeConnectionVerifier
+            {
+                public function __construct(
+                    private readonly RuntimeConnectionVerifier $inner,
+                    private readonly FacetAccessFactory $accessFactory,
+                ) {}
+
+                #[Override]
+                public function verify(BindingVerificationInput $input): VerifiedBinding
+                {
+                    return $this->inner->verify(LaravelRuntimeFactory::adaptVerificationInput($input, $this->accessFactory));
+                }
+
+                #[Override]
+                public function verifyConnection(BindingVerificationInput $input, object $connection): VerifiedBinding
+                {
+                    return $this->inner->verifyConnection(
+                        LaravelRuntimeFactory::adaptVerificationInput($input, $this->accessFactory),
+                        $connection,
+                    );
+                }
+            };
+        }
+
+        return new class($verifier, $accessFactory) implements RuntimeBindingVerifier
+        {
+            public function __construct(
+                private readonly RuntimeBindingVerifier $inner,
+                private readonly FacetAccessFactory $accessFactory,
+            ) {}
+
+            #[Override]
+            public function verify(BindingVerificationInput $input): VerifiedBinding
+            {
+                return $this->inner->verify(LaravelRuntimeFactory::adaptVerificationInput($input, $this->accessFactory));
+            }
+        };
+    }
+
+    public static function connectionVerifier(ContainerContract $app): RuntimeConnectionVerifier
+    {
+        $verifier = self::runtimeVerifier($app);
+        if (! $verifier instanceof RuntimeConnectionVerifier) {
+            throw new TenantFailure('unsupported_capability');
+        }
+
+        return $verifier;
+    }
+
+    public static function adaptVerificationInput(BindingVerificationInput $input, FacetAccessFactory $accessFactory): BindingVerificationInput
+    {
+        if (! $input->access instanceof ResourceDescriptor) {
+            return $input;
+        }
+
+        try {
+            $access = $accessFactory->fromRoute($input->access->route, $input->access->options);
+        } catch (InvalidArgumentException $exception) {
+            throw new TenantFailure('facility_configuration', [$exception]);
+        }
+
+        return new BindingVerificationInput($input->expected, $access);
     }
 
     public static function descriptor(ContainerContract $app): ResourceScope

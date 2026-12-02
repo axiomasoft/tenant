@@ -11,6 +11,7 @@ use Illuminate\Database\Eloquent\Model;
 use Packman\Attributes\Internal;
 use stdClass;
 use Tenant\Postgres\Contracts\Provisioning\TemplateIntegrityVerifier as TemplateIntegrityVerifierContract;
+use Tenant\Postgres\Data\Binding\ClusterRouteCatalog;
 use Tenant\Postgres\Data\Provisioning\ClaimRequest;
 use Tenant\Postgres\Data\Provisioning\QualifiedTemplate;
 use Tenant\Postgres\Data\Provisioning\ResourceSnapshot;
@@ -28,6 +29,7 @@ final readonly class TemplateIntegrityVerifier implements TemplateIntegrityVerif
         private TemplateTrust $options,
         private ConnectionResolverInterface $connections,
         private ConnectionFactory $connectionFactory,
+        private ?ClusterRouteCatalog $clusters = null,
     ) {}
 
     public function qualify(ClaimRequest $request): QualifiedTemplate
@@ -67,11 +69,15 @@ final readonly class TemplateIntegrityVerifier implements TemplateIntegrityVerif
         if (! $account instanceof Model && ! $account instanceof stdClass) {
             throw new TemplateIntegrityException('The account template view is malformed.');
         }
+        $clusterId = DatabaseValue::text($account instanceof Model ? $account->getAttribute('cluster_id') : $account->cluster_id);
         $template = $this->assertCurrent(
             version: DatabaseValue::integer($account instanceof Model ? $account->getAttribute('template_version') : $account->template_version),
-            clusterId: DatabaseValue::text($account instanceof Model ? $account->getAttribute('cluster_id') : $account->cluster_id),
+            clusterId: $clusterId,
         );
-        $actualHash = $this->actualHashForDatabase(DatabaseValue::text($account instanceof Model ? $account->getAttribute('db_name') : $account->db_name));
+        $actualHash = $this->actualHashForDatabase(
+            database: DatabaseValue::text($account instanceof Model ? $account->getAttribute('db_name') : $account->db_name),
+            clusterId: $clusterId,
+        );
 
         if ($actualHash !== $template->schema_hash) {
             throw new TemplateIntegrityException('The account database no longer matches its trusted template schema.');
@@ -121,30 +127,35 @@ final readonly class TemplateIntegrityVerifier implements TemplateIntegrityVerif
                 trustedKeys: $this->tenancyOptions()->templateIntegrityTrustedKeys,
                 serializer: $this->serializer,
             );
-            $actualHash = $this->actualHash($template);
+            $actualHash = $this->actualHash($template, $clusterId);
             $manifest->assertMatches(template: $template, actualHash: $actualHash);
 
             return $template;
         });
     }
 
-    private function actualHash(stdClass $template): string
+    private function actualHash(stdClass $template, ?string $clusterId = null): string
     {
-        return $this->actualHashForDatabase(DatabaseValue::text($template->db_name));
+        return $this->actualHashForDatabase(DatabaseValue::text($template->db_name), $clusterId);
     }
 
-    private function actualHashForDatabase(string $database): string
+    private function actualHashForDatabase(string $database, ?string $clusterId = null): string
     {
         if (! PostgresIdentifier::isValid($database)) {
             throw new TemplateIntegrityException('Invalid PostgreSQL identifier.');
         }
-        $central = $this->db();
-        $configuration = DbRow::configMap($central);
+        if ($this->clusters !== null && $clusterId !== null) {
+            $configuration = $this->clusters->managementRouteFor($clusterId, $database);
+        } else {
+            $central = $this->db();
+            $configuration = DbRow::configMap($central);
+            $configuration['database'] = $database;
+        }
 
+        $configuration = PostgresRoute::withConnectionDefaults($configuration);
         if (! PostgresRoute::isDirect($configuration)) {
             throw new TemplateIntegrityException('The template connection requires a direct PostgreSQL route.');
         }
-        $configuration['database'] = $database;
         $connection = $this->connectionFactory->make($configuration, 'tenant-pg-template-catalogue');
 
         try {

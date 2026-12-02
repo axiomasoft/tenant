@@ -9,6 +9,7 @@ use Illuminate\Support\ConfigurationUrlParser;
 use InvalidArgumentException;
 use LogicException;
 use Packman\Attributes\Internal;
+use PDO;
 use RuntimeException;
 use Tenant\Contracts\Runtime\Facility;
 use Tenant\Contracts\Runtime\FrameState;
@@ -93,6 +94,13 @@ final readonly class DatabaseFacility implements Facility
         }
         $defaults = array_intersect_key($base, array_flip(self::CENTRAL_DEFAULTS));
         $route = array_diff_key(array_replace($defaults, $facet->route, $facet->options), array_flip(self::STRIPPED_ROUTING));
+        if (array_key_exists('options', $route)) {
+            $pdoOptions = $route['options'];
+            if (! is_array($pdoOptions)
+                || (array_key_exists(PDO::ATTR_PERSISTENT, $pdoOptions) && $pdoOptions[PDO::ATTR_PERSISTENT] !== false)) {
+                throw new InvalidArgumentException('facility_configuration');
+            }
+        }
         $route['driver'] = 'tenant-guarded-pgsql';
 
         return $route;

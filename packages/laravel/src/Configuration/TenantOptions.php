@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tenant\Laravel\Configuration;
 
+use InvalidArgumentException;
 use Override;
 use Packman\Attributes\Api;
 use Packman\Config\Contracts\OptionsFactory;
@@ -15,10 +16,13 @@ use Packman\Config\Laravel\ConfigurationValidator;
 #[Api(since: '1.0')]
 final readonly class TenantOptions implements OptionsFactory
 {
+    private const string SEARCH_PATH_IDENTIFIER = '/\A[a-z_][a-z0-9_]{0,62}\z/D';
+
     /**
      * @param  list<string>  $cacheStores
      * @param  list<string>  $centralCacheStores
      * @param  array<string, array{owner: string, purpose: string}>  $shared
+     * @param  string|list<string>|null  $databaseSearchPath
      */
     public function __construct(
         public string $centralConnection = 'central',
@@ -28,6 +32,7 @@ final readonly class TenantOptions implements OptionsFactory
         public string $storageDriver = 'local',
         public array $shared = [],
         public string $runtimeProfile = 'laravel-pg-database',
+        public string|array|null $databaseSearchPath = null,
     ) {}
 
     /** @param array<array-key, mixed> $config */
@@ -37,7 +42,7 @@ final readonly class TenantOptions implements OptionsFactory
         $validator = new ConfigurationValidator;
         $validator->rejectUnknownKeys(
             $config,
-            ['central_connection', 'cache_stores', 'central_cache_stores', 'facilities', 'storage_driver', 'shared', 'runtime_profile'],
+            ['central_connection', 'cache_stores', 'central_cache_stores', 'facilities', 'storage_driver', 'shared', 'runtime_profile', 'database_search_path'],
             $path,
         );
         $config = array_replace([
@@ -48,6 +53,7 @@ final readonly class TenantOptions implements OptionsFactory
             'storage_driver' => 'local',
             'shared' => [],
             'runtime_profile' => 'laravel-pg-database',
+            'database_search_path' => null,
         ], $config);
 
         $centralConnection = $config['central_connection'];
@@ -82,6 +88,15 @@ final readonly class TenantOptions implements OptionsFactory
             $runtimeProfile = 'laravel-pg-database';
         }
 
+        $databaseSearchPath = null;
+        if ($config['database_search_path'] !== null) {
+            try {
+                $databaseSearchPath = self::parseSearchPath($config['database_search_path']);
+            } catch (InvalidArgumentException $exception) {
+                $validator->add(path: $path.'.database_search_path', message: $exception->getMessage());
+            }
+        }
+
         $validator->failIfAny();
 
         $facilities = TenantFacilitiesOptions::fromArray($rawFacilities, $path.'.facilities');
@@ -104,7 +119,70 @@ final readonly class TenantOptions implements OptionsFactory
             storageDriver: $storageDriver,
             shared: $shared,
             runtimeProfile: $runtimeProfile,
+            databaseSearchPath: $databaseSearchPath,
         );
+    }
+
+    /** @return non-empty-list<string> */
+    public function effectiveDatabaseSearchPath(): array
+    {
+        if ($this->databaseSearchPath === null) {
+            return ['public', 'pg_temp'];
+        }
+
+        return self::parseSearchPath($this->databaseSearchPath);
+    }
+
+    /** @return non-empty-list<string> */
+    private static function parseSearchPath(mixed $value): array
+    {
+        if (is_string($value)) {
+            if (preg_match('/[\x00-\x1f\x7f]/', $value) === 1) {
+                throw new InvalidArgumentException('must not contain control characters');
+            }
+            $segments = array_map(static fn (string $segment): string => trim($segment, ' '), explode(',', $value));
+        } elseif (is_array($value) && array_is_list($value) && $value !== []) {
+            $segments = [];
+            foreach ($value as $item) {
+                if (! is_string($item)) {
+                    throw new InvalidArgumentException('must contain only string schema identifiers');
+                }
+                if (preg_match('/[\x00-\x1f\x7f]/', $item) === 1) {
+                    throw new InvalidArgumentException('must not contain control characters');
+                }
+                $segments[] = $item;
+            }
+        } else {
+            throw new InvalidArgumentException('must be null, a comma-separated string, or a non-empty list of schema identifiers');
+        }
+
+        $seen = [];
+        $lastIndex = count($segments) - 1;
+        foreach ($segments as $index => $segment) {
+            if (preg_match(self::SEARCH_PATH_IDENTIFIER, $segment) !== 1) {
+                throw new InvalidArgumentException(sprintf('contains invalid PostgreSQL schema identifier "%s"', $segment));
+            }
+            if (isset($seen[$segment])) {
+                throw new InvalidArgumentException(sprintf('must not contain duplicate schema "%s"', $segment));
+            }
+            if ($segment === 'information_schema' || (str_starts_with($segment, 'pg_') && $segment !== 'pg_temp')) {
+                throw new InvalidArgumentException(sprintf('must not reference system schema "%s"', $segment));
+            }
+            if ($segment === 'pg_temp' && $index !== $lastIndex) {
+                throw new InvalidArgumentException('must place pg_temp strictly last');
+            }
+            $seen[$segment] = true;
+        }
+
+        if ($segments === ['pg_temp']) {
+            throw new InvalidArgumentException('must include at least one non-temporary schema');
+        }
+
+        if ($segments[$lastIndex] !== 'pg_temp') {
+            $segments[] = 'pg_temp';
+        }
+
+        return $segments;
     }
 
     /**

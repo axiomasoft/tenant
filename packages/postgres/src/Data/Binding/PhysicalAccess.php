@@ -13,7 +13,10 @@ use Tenant\Contracts\Context\FacetAccess;
 final readonly class PhysicalAccess implements FacetAccess
 {
     /** @param array<string, mixed> $route */
-    public function __construct(public array $route) {}
+    public function __construct(
+        public array $route,
+        public ?SignedRouteDescriptor $signedRoute = null,
+    ) {}
 
     public function __serialize(): array
     {

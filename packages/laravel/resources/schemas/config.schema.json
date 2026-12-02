@@ -16,6 +16,26 @@
                     "type": "string",
                     "default": "central"
                 },
+                "database_search_path": {
+                    "oneOf": [
+                        {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        {
+                            "type": "array",
+                            "items": {
+                                "type": "string",
+                                "minLength": 1
+                            },
+                            "minItems": 1
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "default": null
+                },
                 "facilities": {
                     "type": "object",
                     "properties": {

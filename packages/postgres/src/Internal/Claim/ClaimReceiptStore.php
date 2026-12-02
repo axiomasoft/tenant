@@ -96,6 +96,9 @@ final readonly class ClaimReceiptStore
             $resourceRef = DbRow::str($resource, 'resource_ref');
             $resourceIncarnation = DbRow::str($resource, 'incarnation');
             $resourceId = DbRow::str($resource, 'id');
+            if (DbRow::str($resource, 'status') !== 'provisioning') {
+                throw new ResourceQuarantined('Resource cannot be activated in current state.');
+            }
             ($this->verifyCurrentBinding)($resource);
             if ($provision !== null && (DbRow::str($provision, 'resource_ref') !== $resourceRef || DbRow::str($provision, 'incarnation') !== $resourceIncarnation)) {
                 throw new ClaimConflict('Original physical operation differs from claim.');
@@ -117,8 +120,14 @@ final readonly class ClaimReceiptStore
             ];
             // Technical availability is owned here, never by a host product grant.
             // Publish it atomically with the verified original claim receipt.
-            $this->connection->table('tenant_pg_resources')->where('id', $resourceId)
-                ->where('status', 'provisioning')->update(['status' => 'ready']);
+            $activated = $this->connection->table('tenant_pg_resources')->where('id', $resourceId)
+                ->where('status', 'provisioning')
+                ->where('incarnation', $resourceIncarnation)
+                ->whereNull('deleted_at')
+                ->update(['status' => 'ready']);
+            if ($activated !== 1) {
+                throw new ResourceQuarantined('Resource activation raced with concurrent state change.');
+            }
             if ($this->anchor !== null) {
                 AnchorHistory::remember($this->connection, $this->anchor, 'tenant_pg_operations', $row);
             }

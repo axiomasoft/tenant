@@ -4,9 +4,9 @@
     "license": "MIT",
     "type": "library",
     "require": {
-        "php": ">=8.4 <8.6",
+        "php": ">=8.4 <8.7",
         "ext-intl": "*",
-        "axiomasoft/packman": "^0.1"
+        "axiomasoft/packman": "^0.1.2"
     },
     "autoload": {
         "psr-4": {
