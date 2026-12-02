@@ -60,6 +60,10 @@
                 },
                 "runtime_profile": {
                     "type": "string",
+                    "enum": [
+                        "laravel-pg-database",
+                        "laravel-scoped"
+                    ],
                     "default": "laravel-pg-database"
                 },
                 "shared": {

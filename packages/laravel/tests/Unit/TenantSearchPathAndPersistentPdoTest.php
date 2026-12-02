@@ -16,6 +16,7 @@ use Tenant\Data\Verification\VerifiedBinding;
 use Tenant\Exceptions\TenantFailure;
 use Tenant\Laravel\Configuration\TenantOptions;
 use Tenant\Laravel\Data\ResourceDescriptor;
+use Tenant\Laravel\Enums\RuntimeProfile;
 use Tenant\Laravel\Internal\Database\GuardedConnection;
 use Tenant\Laravel\Internal\Runtime\LaravelRuntimeFactory;
 use Tenant\Postgres\Data\Binding\PhysicalAccess;
@@ -267,4 +268,15 @@ it('selects runtime verifier and FacetAccessFactory together, preserves Resource
     // 4. Neutrality gate check on LaravelRuntimeFactory.
     $factorySource = (string) file_get_contents(dirname(__DIR__, 2).'/src/Internal/Runtime/LaravelRuntimeFactory.php');
     expect(preg_match('/(flexcrm|edufy|school_id|educationapi|construction|smeta|402-fz)/i', $factorySource))->toBe(0);
+});
+
+it('keeps config.schema.json in step with the default config and RuntimeProfile', function (): void {
+    $schema = json_decode((string) file_get_contents(dirname(__DIR__, 2).'/resources/schemas/config.schema.json'), true, 512, JSON_THROW_ON_ERROR);
+    $defaultConfig = require dirname(__DIR__, 2).'/config/tenant.php';
+    $properties = $schema['properties']['tenant']['properties'];
+
+    expect(array_keys($properties))->toEqualCanonicalizing(array_keys($defaultConfig))
+        ->and($properties['runtime_profile']['enum'])->toBe(array_map(static fn (RuntimeProfile $profile): string => $profile->value, RuntimeProfile::cases()))
+        ->and($properties['runtime_profile']['default'])->toBe($defaultConfig['runtime_profile'])
+        ->and(array_keys($properties['facilities']['properties']))->toEqualCanonicalizing(array_keys($defaultConfig['facilities']));
 });
