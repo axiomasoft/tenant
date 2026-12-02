@@ -11,6 +11,7 @@ use Illuminate\Database\Connectors\ConnectionFactory;
 use Illuminate\Database\Connectors\PostgresConnector;
 use Packman\Attributes\Internal;
 use PDO;
+use RuntimeException;
 use Tenant\Exceptions\ResourceQuarantined;
 use Tenant\Postgres\Data\Binding\ClusterRouteCatalog;
 use Tenant\Postgres\Exceptions\Claim\ClaimUnavailable;
@@ -87,7 +88,7 @@ final readonly class ClusterTargets
         try {
             $pdo = (new PostgresConnector)->connect($route);
         } catch (Throwable $failure) {
-            throw new ClaimUnavailable('Target physical database marker could not be inspected: '.$failure->getMessage());
+            throw new ClaimUnavailable([new RuntimeException('Target physical database marker could not be inspected.', 0, $failure)]);
         }
 
         try {
@@ -95,7 +96,7 @@ final readonly class ClusterTargets
             $stmt = $pdo->query('SELECT protocol, owner_id, resource_ref, incarnation, recovery_generation FROM public.tenant_binding');
             $markers = $stmt !== false ? $stmt->fetchAll(PDO::FETCH_ASSOC) : false;
         } catch (Throwable $failure) {
-            throw new ClaimUnavailable('Target physical database marker could not be verified: '.$failure->getMessage());
+            throw new ClaimUnavailable([new RuntimeException('Target physical database marker could not be verified.', 0, $failure)]);
         } finally {
             try {
                 SchemaSearchPath::reset($pdo);
