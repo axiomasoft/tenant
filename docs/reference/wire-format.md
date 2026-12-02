@@ -2,6 +2,8 @@
 
 A `ContextReference` is the scalar form of a selection that can leave the process, for example in a
 queued job. Its schema is `tenant.context/1`. `Tenant\Laravel\Codec\JsonContextCodec` encodes it as JSON.
+In PHP, read the validated values from its typed properties (`mode`, `profile`, `identity`, `binding`,
+`extensions`); the raw `envelope` array is what codecs serialize.
 
 ```json
 {

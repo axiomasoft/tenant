@@ -12,30 +12,30 @@ job that starts PHP-FPM and Redis as services and asserts that a poisoned worker
 is killed under FPM) and that no job is acknowledged.
 *Risk:* slower, more flaky CI. *Benefit:* the most important fail-stop path is tested for real.
 
-### P2. Resource status literals in code
-Done in part: `ResourceStatus` names the vocabulary, a CHECK constraint enforces it, and the binding and
-lifecycle admission checks use it; the never-written `active` status was removed. About forty reads and
-writes in the postgres internals still use string literals for resource and operation states. Replace
-them with `ResourceStatus`/`OperationStatus` values, ideally together with one transition table.
+### P2. Resource state transition table
+The resource, operation and effect vocabularies are enums backed by CHECK constraints, and the postgres
+internals use the enum values instead of string literals. Template (`ready`) and cluster (`active`)
+statuses are still free strings with a single value each. What is left is one explicit transition table
+(which status may follow which) checked in one place instead of in each `UPDATE ... WHERE status = ?`.
+*Risk:* touches every catalog write. *Benefit:* illegal transitions become impossible to write.
 
 ## Typing
 
-### P4. Remaining string vocabularies
-Done for observations (`ObservationKind`, `ObservationOutcome`), exports (`ExportState`) and recovery
-(`RecoveryKind`). Remaining: the stage and mode strings inside profile declarations and
-`Diagnostic::$reason`.
+### P4. `Diagnostic::$reason`
+Observations, exports, recovery, isolation modes and profile ids are typed. `Diagnostic::$reason` is still
+a string with one value (`observer_failed`). It is an SPI type, so an enum is a breaking change for
+diagnostic sinks; do it only when a second reason appears or at 2.0.
 
-### P5. `ContextReference` as a typed object
-`ContextReference` wraps an `array<string, mixed>`. A typed value object with an `Extension` list would
-remove the remaining array shape checks.
+`ContextReference` keeps its public `envelope` array next to the typed properties for codecs; decide
+whether to deprecate it before 2.0.
 
 ## Structure
 
 ### P6. Split large classes
-Done for `SafeTenantRuntime` (selection matching and observation delivery moved to internal helpers).
-Remaining candidates: `cleanup()` of the runtime as a frame restorer, stream tracking out of
-`GuardedFilesystem`, fence handling out of `ProvisionJournal`, and `SignedRouteDescriptor` and
-`RecoveryOperator`.
+Done for `SafeTenantRuntime` (selection, observation delivery and frame restoration in internal helpers)
+and for `GuardedFilesystem` (path policy in `StoragePaths`). `ProvisionJournal` (≈310 lines) and
+`RecoveryOperator` (≈280 lines) are cohesive transaction scripts; split them only together with the
+transition table from P2.
 
 ## Tooling
 
