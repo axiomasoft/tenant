@@ -19,7 +19,7 @@ use Tenant\Contracts\Runtime\RestoreContext;
 use Tenant\Enums\ContextKind;
 use Tenant\Laravel\Data\ResourceDescriptor;
 use Tenant\Laravel\Internal\Configuration\FrameworkConfig;
-use Tenant\Laravel\Internal\Storage\GuardedFilesystem;
+use Tenant\Laravel\Internal\Storage\StoragePaths;
 
 /** @internal Live-store handler swap; no singleton originals. */
 #[Internal]
@@ -69,7 +69,7 @@ final readonly class SessionFacility implements Facility
             $facet = ResourceScopeAccess::fromPhase($context);
             if ($this->config->get('session.driver') === 'file') {
                 // Reuse storage path/symlink refusal before creating any directory.
-                GuardedFilesystem::assertRoot($facet->sessionRoot);
+                StoragePaths::assertRoot($facet->sessionRoot);
                 if (! is_dir($facet->sessionRoot) && ! mkdir($facet->sessionRoot, 0700, true) && ! is_dir($facet->sessionRoot)) {
                     throw new RuntimeException('session directory unavailable');
                 }

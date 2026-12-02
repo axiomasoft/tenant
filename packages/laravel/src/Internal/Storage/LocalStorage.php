@@ -35,7 +35,7 @@ final readonly class LocalStorage implements ResourceStorage
     private function build(string $root): GuardedFilesystem
     {
         $this->guard->check();
-        GuardedFilesystem::assertRoot($root);
+        StoragePaths::assertRoot($root);
 
         return new GuardedFilesystem($this->filesystems->build(['driver' => 'local', 'root' => $root, 'visibility' => 'private', 'directory_visibility' => 'private', 'links' => 'disallow', 'throw' => true]), $this->guard, $root);
     }
@@ -44,7 +44,7 @@ final readonly class LocalStorage implements ResourceStorage
     {
         $this->guard->check();
         $root = $this->descriptor->durableRoot;
-        GuardedFilesystem::assertRoot($root);
+        StoragePaths::assertRoot($root);
         if (! is_dir($root)) {
             return 0;
         }

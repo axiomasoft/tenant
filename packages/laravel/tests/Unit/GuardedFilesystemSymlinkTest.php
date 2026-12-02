@@ -7,6 +7,7 @@ use Illuminate\Http\File;
 use League\Flysystem\Filesystem as Flysystem;
 use League\Flysystem\Local\LocalFilesystemAdapter;
 use Tenant\Laravel\Internal\Storage\GuardedFilesystem;
+use Tenant\Laravel\Internal\Storage\StoragePaths;
 use Tenant\Runtime\GenerationGuard;
 
 it('accepts a nested file and refuses the root again after that path becomes a symlink', function (): void {
@@ -15,7 +16,7 @@ it('accepts a nested file and refuses the root again after that path becomes a s
     try {
         mkdir($root, 0700);
         $filesystem = guardedFilesystem($root);
-        GuardedFilesystem::assertRoot($root);
+        StoragePaths::assertRoot($root);
 
         expect($filesystem->put('nested/file.txt', 'ok'))->toBeTrue()
             ->and($filesystem->get('nested/file.txt'))->toBe('ok')
@@ -39,7 +40,7 @@ it('rejects a symlinked root and a symlinked ancestor', function (): void {
         expect(symlink($base.'/real/storage', $base.'/root-link'))->toBeTrue();
         $root = guardedFilesystem($base.'/root-link');
 
-        expect(fn () => GuardedFilesystem::assertRoot($base.'/root-link'))
+        expect(fn () => StoragePaths::assertRoot($base.'/root-link'))
             ->toThrow(RuntimeException::class, 'Storage roots must not contain symbolic links.')
             ->and(fn (): array => $root->files())
             ->toThrow(RuntimeException::class, 'Storage roots must not contain symbolic links.')
@@ -51,7 +52,7 @@ it('rejects a symlinked root and a symlinked ancestor', function (): void {
         expect(symlink($base.'/real', $base.'/ancestor'))->toBeTrue();
         $ancestor = guardedFilesystem($base.'/ancestor/storage');
 
-        expect(fn () => GuardedFilesystem::assertRoot($base.'/ancestor/storage'))
+        expect(fn () => StoragePaths::assertRoot($base.'/ancestor/storage'))
             ->toThrow(RuntimeException::class, 'Storage roots must not contain symbolic links.')
             ->and(fn (): bool => $ancestor->exists('nested/file.txt'))
             ->toThrow(RuntimeException::class, 'Storage roots must not contain symbolic links.');
