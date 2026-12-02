@@ -21,6 +21,7 @@ use Tenant\Postgres\Contracts\Lifecycle\ArchiveStore;
 use Tenant\Postgres\Contracts\Lifecycle\RecoveryAnchor;
 use Tenant\Postgres\Data\Binding\ClusterRouteCatalog;
 use Tenant\Postgres\DeleteIntent;
+use Tenant\Postgres\Enums\ExportState;
 use Tenant\Postgres\Enums\OperationStatus;
 use Tenant\Postgres\Exceptions\Claim\ClaimConflict;
 use Tenant\Postgres\Exceptions\Claim\ClaimUnavailable;
@@ -115,10 +116,10 @@ final readonly class LifecycleJournal
         if (DbRow::str($r, 'kind') !== 'export' || DbRow::optStr($r, 'export_id') !== $ref->exportId) {
             throw new OriginalOperationMissing('Original export reference mismatch.');
         }
-        $status = DbRow::str($r, 'status');
-        $manifest = $status === 'succeeded' ? $this->verifiedArchive($r) : null;
+        $state = ExportState::fromOperation(DbRow::operationStatus($r));
+        $manifest = $state === ExportState::Ready ? $this->verifiedArchive($r) : null;
 
-        return new ExportReceipt($ref, $status === 'succeeded' ? 'ready' : $status, $manifest);
+        return new ExportReceipt($ref, $state, $manifest);
     }
 
     public function cancel(OperationRef $ref, Admission $admission): OperationReceipt

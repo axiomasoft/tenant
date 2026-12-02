@@ -21,7 +21,7 @@ admission: bindings fail and operations refuse to run until an operator reconcil
 $operator = $owner->recoveryOperator();
 
 $plan = $operator->admit(new RecoveryIntent(
-    kind: 'restore',                     // or 'clone'
+    kind: RecoveryKind::Restore,         // or RecoveryKind::Clone
     archiveRef: $exportRef,
     archiveHash: $sha256,                // the archive's SHA-256, 64 hex characters
     targetResourceRef: 'pg:…',

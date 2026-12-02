@@ -30,6 +30,7 @@ use Tenant\Postgres\Data\Provisioning\TemplateTrust;
 use Tenant\Postgres\DeleteIntent;
 use Tenant\Postgres\Enums\ObservedEffect;
 use Tenant\Postgres\Enums\OperationStatus;
+use Tenant\Postgres\Enums\RecoveryKind;
 use Tenant\Postgres\Exceptions\Claim\ClaimConflict;
 use Tenant\Postgres\Exceptions\Claim\ClaimUnavailable;
 use Tenant\Postgres\ExportIntent;
@@ -826,7 +827,7 @@ it('supports stateless implementations of legacy ArchiveStore and RecoveryAnchor
 
         $plan = $owner->admitRecovery(
             new RecoveryIntent(
-                'restore',
+                RecoveryKind::Restore,
                 $exportRef,
                 $manifest->sha256,
                 $claimReceipt->resourceRef,

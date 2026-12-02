@@ -19,6 +19,7 @@ use Tenant\Exceptions\ResourceQuarantined;
 use Tenant\Postgres\Data\Binding\ClusterRouteCatalog;
 use Tenant\Postgres\Data\Binding\PhysicalAccess;
 use Tenant\Postgres\Data\Provisioning\ResourceSnapshot;
+use Tenant\Postgres\Enums\RecoveryKind;
 use Tenant\Postgres\Internal\Binding\PostgresBindingVerifier;
 use Tenant\Postgres\Internal\Database\DbRow;
 use Tenant\Postgres\Internal\Database\MarkerWriter;
@@ -53,7 +54,7 @@ final readonly class RecoveryOperator
             throw new ArchiveUnverified('archive_unverified');
         }
         $target = $this->target($intent);
-        if (($intent->kind === 'restore') !== (DbRow::str($target, 'resource_ref') === $archive->resourceRef)) {
+        if (($intent->kind === RecoveryKind::Restore) !== (DbRow::str($target, 'resource_ref') === $archive->resourceRef)) {
             throw new ResourceQuarantined('Restore keeps logical resource; clone requires a new resource.');
         }
 
