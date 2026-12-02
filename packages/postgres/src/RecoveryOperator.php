@@ -220,6 +220,7 @@ final readonly class RecoveryOperator
                 ->where('resource_ref', DbRow::str($row, 'resource_ref'))
                 ->where('incarnation', DbRow::str($row, 'incarnation'))
                 ->where('capacity_released', $released)
+                ->whereIn('status', [ResourceStatus::Quarantined->value, ResourceStatus::Deleted->value, ResourceStatus::Recovering->value])
                 ->update(['status' => ResourceStatus::Recovering->value, 'incarnation' => $incarnation, 'route_revision' => $revision, 'recovery_generation' => $generation, 'capacity_released' => false]);
             if ($updated !== 1) {
                 throw new ResourceQuarantined('Recovery target changed.');

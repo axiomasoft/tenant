@@ -8,7 +8,9 @@ use Illuminate\Support\Facades\DB;
 use Packman\Testkit\Support\Database\SuiteDatabaseConnection;
 use Packman\Testkit\Support\Database\TestDatabaseGuard;
 use Tenant\Postgres\Enums\OperationStatus;
+use Tenant\Postgres\Exceptions\ResourceQuarantined;
 use Tenant\Postgres\Internal\Database\ResourceStatus;
+use Tenant\Postgres\RecoveryOperator;
 use Tenant\Postgres\Tests\Feature\TenantPostgresTestCase;
 use Tenant\Postgres\Tests\Support\VerifiedDropCatalog;
 
@@ -20,7 +22,7 @@ beforeEach(function (): void {
     DB::connection('pgsql')->statement('CREATE SCHEMA public');
     DB::purge('pgsql');
     $this->migrateSchemaSets(['axiomasoft/tenant-postgres:tenant-postgres'], 'pgsql');
-    VerifiedDropCatalog::seed(DB::connection('pgsql'), 'archived');
+    $this->fixture = VerifiedDropCatalog::seed(DB::connection('pgsql'), 'archived');
 });
 
 /** Places a row in $from without a real transition (the trigger is disabled only for this fixture), then tries $to. */
@@ -77,3 +79,34 @@ it('guards every operation table and the resource table with a transition trigge
         'tenant_pg_resources_status_transition',
     ]);
 });
+
+/** Calls the private recovery claim on a resource forced into $status. */
+function claimRecoveryFrom(VerifiedDropCatalog $fixture, string $status): object
+{
+    $connection = DB::connection('pgsql');
+    $connection->statement('ALTER TABLE tenant_pg_resources DISABLE TRIGGER tenant_pg_resources_status_transition');
+    $connection->table('tenant_pg_resources')->where('id', VerifiedDropCatalog::ResourceId)->update(['status' => $status]);
+    $connection->statement('ALTER TABLE tenant_pg_resources ENABLE TRIGGER tenant_pg_resources_status_transition');
+
+    $class = new ReflectionClass(RecoveryOperator::class);
+    $operator = $class->newInstanceWithoutConstructor();
+    $class->getConstructor()?->invoke($operator, $connection, $fixture->journal, static fn (object $row): array => [], 'runtime_role');
+    $row = $connection->table('tenant_pg_resources')->where('id', VerifiedDropCatalog::ResourceId)->first();
+
+    $claim = $class->getMethod('claimRecoveryTarget');
+    $claim->invoke($operator, $row, 'inc:recovered', 'route:2', 'gen-2');
+
+    return $connection->table('tenant_pg_resources')->where('id', VerifiedDropCatalog::ResourceId)->first();
+}
+
+it('claims a recovery target only from quarantined, deleted or recovering resources', function (string $status): void {
+    $row = claimRecoveryFrom($this->fixture, $status);
+
+    expect($row->status)->toBe('recovering')
+        ->and($row->incarnation)->toBe('inc:recovered')
+        ->and($row->route_revision)->toBe('route:2');
+})->with(['quarantined', 'deleted', 'recovering']);
+
+it('refuses to claim a recovery target that is in service or in flight', function (string $status): void {
+    expect(fn () => claimRecoveryFrom($this->fixture, $status))->toThrow(ResourceQuarantined::class);
+})->with(['ready', 'provisioning', 'pending', 'exporting', 'exported', 'deleting']);
