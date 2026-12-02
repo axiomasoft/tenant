@@ -16,12 +16,10 @@ use Tenant\Contracts\Runtime\Facility;
 use Tenant\Contracts\Runtime\ObservationSink;
 use Tenant\Contracts\Runtime\TenantRuntime;
 use Tenant\Data\Context\ContextState;
-use Tenant\Data\Context\FacetBindings;
 use Tenant\Data\Context\Purpose;
 use Tenant\Data\Context\Selection;
 use Tenant\Data\Runtime\FrameToken;
 use Tenant\Enums\ContextKind;
-use Tenant\Enums\IsolationMode;
 use Tenant\Enums\ObservationKind;
 use Tenant\Enums\ParticipantStage;
 use Tenant\Exceptions\Context\ContextDenied;
@@ -36,8 +34,8 @@ use Tenant\Exceptions\Runtime\OpenResource;
 use Tenant\Exceptions\Runtime\RuntimePoisoned;
 use Tenant\Exceptions\Runtime\StaleHandle;
 use Tenant\Exceptions\TenantFailure;
-use Tenant\Exceptions\Verification\BindingMismatch;
 use Tenant\Internal\Runtime\Frame;
+use Tenant\Internal\Runtime\FrameRestorer;
 use Tenant\Internal\Runtime\ObservationDispatcher;
 use Tenant\Internal\Runtime\ParticipantFrameState;
 use Tenant\Internal\Runtime\SelectionResolver;
@@ -85,6 +83,8 @@ final class SafeTenantRuntime implements TenantRuntime
 
     private readonly ObservationDispatcher $observations;
 
+    private readonly FrameRestorer $restorer;
+
     /** @param list<ObservationSink> $observers */
     public function __construct(
         private readonly ContextResolver $resolver,
@@ -94,6 +94,7 @@ final class SafeTenantRuntime implements TenantRuntime
     ) {
         $this->selections = new SelectionResolver($resolver, $composition);
         $this->observations = new ObservationDispatcher($observers, $diagnostics);
+        $this->restorer = new FrameRestorer($this->selections, $composition);
         $this->published = ContextState::missing();
         $this->usedParticipants = new WeakMap;
         $this->lane = Fiber::getCurrent();
@@ -230,58 +231,10 @@ final class SafeTenantRuntime implements TenantRuntime
     /** Fresh previous lookup never prevents the remaining reverse cleanup attempts. */
     private function cleanup(Frame $frame, ?Throwable $original, bool $pop): void
     {
-        $failures = [];
         $previous = $pop ? ($this->frames[count($this->frames) - 2] ?? null) : ($this->frames[count($this->frames) - 1] ?? null);
-        $resolved = null;
-        try {
-            if ($previous !== null) {
-                $s = $previous->selection;
-                $binding = $previous->resolved->context->context?->binding;
-                $pinned = match ($s->mode) {
-                    IsolationMode::Central => Selection::central($s->expectedProfile),
-                    IsolationMode::Single => Selection::single($s->identity ?? throw new BindingMismatch, $s->extensions, $binding),
-                    IsolationMode::Tenant => Selection::tenant($s->identity ?? throw new BindingMismatch, $s->expectedProfile, $s->extensions, $binding),
-                };
-                $resolved = $this->selections->resolve($pinned, $previous->purpose);
-            }
-        } catch (Throwable $failure) {
-            $failures[] = $failure;
-        }
-        $restore = new TransitionContext($resolved->context ?? $frame->previous, $resolved->facets ?? new FacetBindings([]), $failures === []);
-        try {
-            foreach (array_reverse($frame->started) as [$facility, $state]) {
-                try {
-                    $facility->restore($restore, $state);
-                } catch (Throwable $failure) {
-                    $failures[] = $failure;
-                }
-                try {
-                    $facility->verify($restore, $state);
-                } catch (Throwable $failure) {
-                    $failures[] = $failure;
-                }
-            }
-        } finally {
-            $restore->close();
-        }
-        if ($previous !== null && $resolved !== null) {
-            try {
-                $this->selections->verifyBinding($previous->selection, $resolved);
-                $phase = new TransitionContext($resolved->context, $resolved->facets);
-                try {
-                    foreach ($previous->selection->extensions as $extension) {
-                        $decoder = $this->composition->services['tenant:extension/'.$extension->type.'/'.$extension->version] ?? null;
-                        if ($decoder instanceof ExtensionDecoder) {
-                            $decoder->validate($extension, $phase, $previous->purpose);
-                        }
-                    }
-                } finally {
-                    $phase->close();
-                }
-            } catch (Throwable $failure) {
-                $failures[] = $failure;
-            }
-        }
+        $outcome = $this->restorer->restore($frame, $previous);
+        $resolved = $outcome->resolved;
+        $failures = $outcome->failures;
         if ($failures !== []) {
             if ($original !== null) {
                 array_unshift($failures, $original);
