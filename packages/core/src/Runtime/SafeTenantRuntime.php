@@ -7,7 +7,6 @@ namespace Tenant\Runtime;
 use Closure;
 use Fiber;
 use LogicException;
-use OutOfBoundsException;
 use Packman\Attributes\Api;
 use Tenant\Composition\CompiledComposition;
 use Tenant\Contracts\Context\ContextResolver;
@@ -16,18 +15,11 @@ use Tenant\Contracts\Runtime\DiagnosticSink;
 use Tenant\Contracts\Runtime\Facility;
 use Tenant\Contracts\Runtime\ObservationSink;
 use Tenant\Contracts\Runtime\TenantRuntime;
-use Tenant\Contracts\Verification\BindingVerifier;
-use Tenant\Data\Composition\CapabilityId;
 use Tenant\Data\Context\ContextState;
-use Tenant\Data\Context\ExtensionRef;
 use Tenant\Data\Context\FacetBindings;
 use Tenant\Data\Context\Purpose;
-use Tenant\Data\Context\ResolvedIsolation;
 use Tenant\Data\Context\Selection;
-use Tenant\Data\Runtime\Diagnostic;
 use Tenant\Data\Runtime\FrameToken;
-use Tenant\Data\Runtime\RuntimeObservation;
-use Tenant\Data\Verification\BindingVerificationInput;
 use Tenant\Enums\ContextKind;
 use Tenant\Enums\IsolationMode;
 use Tenant\Enums\ObservationKind;
@@ -37,9 +29,6 @@ use Tenant\Exceptions\Context\ContextRestoreFailed;
 use Tenant\Exceptions\Context\ContextSwitchFailed;
 use Tenant\Exceptions\Context\ContextTransitionInProgress;
 use Tenant\Exceptions\Context\ScopeRequired;
-use Tenant\Exceptions\Context\SelectionLost;
-use Tenant\Exceptions\Context\UnsupportedExtension;
-use Tenant\Exceptions\Context\UnsupportedProfile;
 use Tenant\Exceptions\Runtime\ConcurrentEntry;
 use Tenant\Exceptions\Runtime\FrameLeak;
 use Tenant\Exceptions\Runtime\InvalidFrameToken;
@@ -48,10 +37,10 @@ use Tenant\Exceptions\Runtime\RuntimePoisoned;
 use Tenant\Exceptions\Runtime\StaleHandle;
 use Tenant\Exceptions\TenantFailure;
 use Tenant\Exceptions\Verification\BindingMismatch;
-use Tenant\Exceptions\Verification\StaleIncarnation;
-use Tenant\Exceptions\Verification\StaleRoute;
 use Tenant\Internal\Runtime\Frame;
+use Tenant\Internal\Runtime\ObservationDispatcher;
 use Tenant\Internal\Runtime\ParticipantFrameState;
+use Tenant\Internal\Runtime\SelectionResolver;
 use Tenant\Internal\Runtime\TransitionContext;
 use Throwable;
 use WeakMap;
@@ -92,13 +81,19 @@ final class SafeTenantRuntime implements TenantRuntime
     /** @var Fiber<mixed, mixed, mixed, mixed>|null */
     private readonly ?Fiber $lane;
 
+    private readonly SelectionResolver $selections;
+
+    private readonly ObservationDispatcher $observations;
+
     /** @param list<ObservationSink> $observers */
     public function __construct(
         private readonly ContextResolver $resolver,
         private readonly CompiledComposition $composition,
-        private readonly array $observers = [],
-        private readonly ?DiagnosticSink $diagnostics = null,
+        array $observers = [],
+        ?DiagnosticSink $diagnostics = null,
     ) {
+        $this->selections = new SelectionResolver($resolver, $composition);
+        $this->observations = new ObservationDispatcher($observers, $diagnostics);
         $this->published = ContextState::missing();
         $this->usedParticipants = new WeakMap;
         $this->lane = Fiber::getCurrent();
@@ -165,13 +160,13 @@ final class SafeTenantRuntime implements TenantRuntime
         $frame = null;
         $phase = null;
         try {
-            $resolved = $this->resolve($selection, $purpose);
+            $resolved = $this->selections->resolve($selection, $purpose);
             $frame = new Frame($selection, $purpose, $resolved, $this->published);
             $phase = new TransitionContext($resolved->context, $resolved->facets);
             $bindingVerified = false;
             foreach ($this->composition->participants as $declaration) {
                 if ($declaration->stage === ParticipantStage::Product && ! $bindingVerified) {
-                    $this->verifyBinding($selection, $resolved);
+                    $this->selections->verifyBinding($selection, $resolved);
                     $bindingVerified = true;
                 }
                 $facility = $declaration->factory->create();
@@ -186,7 +181,7 @@ final class SafeTenantRuntime implements TenantRuntime
                 $facility->activate($phase, $state);
             }
             if (! $bindingVerified) {
-                $this->verifyBinding($selection, $resolved);
+                $this->selections->verifyBinding($selection, $resolved);
             }
             foreach ($selection->extensions as $extension) {
                 $decoder = $this->composition->services['tenant:extension/'.$extension->type.'/'.$extension->version] ?? null;
@@ -197,13 +192,13 @@ final class SafeTenantRuntime implements TenantRuntime
             $phase->close();
             $this->frames[] = $frame;
             $this->publish($resolved->context);
-            $this->observe(ObservationKind::Entered, $frame, $resolved->context);
+            $this->observations->emit(ObservationKind::Entered, $frame, $resolved->context);
 
             return $frame->token;
         } catch (Throwable $failure) {
             // Candidate capabilities must not survive into compensation or observations.
             $phase?->close();
-            $this->observe(ObservationKind::ActivationFailed, $frame, null, $failure);
+            $this->observations->emit(ObservationKind::ActivationFailed, $frame, null, $failure);
             if ($frame !== null && $frame->started !== []) {
                 $this->cleanup($frame, $failure, false);
             }
@@ -211,106 +206,6 @@ final class SafeTenantRuntime implements TenantRuntime
         } finally {
             $phase?->close();
             $this->transition = false;
-        }
-    }
-
-    private function resolve(Selection $selection, Purpose $purpose): ResolvedIsolation
-    {
-        $profile = $this->composition->profiles[$selection->expectedProfile->id] ?? null;
-        if (! is_array($profile) || ($profile['version'] ?? null) !== $selection->expectedProfile->version || ! is_array($profile['modes'] ?? null) || ! in_array($selection->mode->value, $profile['modes'], true)) {
-            throw new UnsupportedProfile;
-        }
-        if (isset($profile['bindingCapability']) && (! is_string($profile['bindingCapability']) || ! ($this->composition->services['tenant:binding/default'] ?? null) instanceof BindingVerifier)) {
-            throw new TenantFailure('unsupported_capability');
-        }
-        foreach ($selection->extensions as $extension) {
-            if ($extension->required && ! ($this->composition->services['tenant:extension/'.$extension->type.'/'.$extension->version] ?? null) instanceof ExtensionDecoder) {
-                throw new UnsupportedExtension;
-            }
-        }
-        $resolved = $this->resolver->resolve($selection, $purpose);
-        if ($selection->mode !== IsolationMode::Central && is_string($profile['bindingCapability'] ?? null)) {
-            try {
-                $resolved->facets->require(new CapabilityId($profile['bindingCapability']));
-            } catch (OutOfBoundsException $failure) {
-                throw new TenantFailure('unsupported_capability', [$failure]);
-            }
-        }
-        $context = $resolved->context->context;
-        if ($selection->mode === IsolationMode::Central) {
-            if ($resolved->context->kind !== ContextKind::Central) {
-                throw new BindingMismatch;
-            }
-
-            return $resolved;
-        }
-        if ($context === null || $context->mode !== $selection->mode || $selection->identity === null || $context->identity->namespace !== $selection->identity->namespace || $context->identity->id !== $selection->identity->id) {
-            throw new BindingMismatch;
-        }
-        if ($context->profile->id !== $selection->expectedProfile->id || $context->profile->version !== $selection->expectedProfile->version) {
-            throw new UnsupportedProfile;
-        }
-        if (! self::sameExtensions($context->extensions, $selection->extensions)) {
-            throw new SelectionLost;
-        }
-        $expected = $selection->expectedBinding;
-        if ($expected !== null) {
-            if ($expected->resourceRef !== $context->binding->resourceRef || $expected->incarnation !== $context->binding->incarnation) {
-                throw new StaleIncarnation;
-            }
-            if ($expected->routeRevision !== $context->binding->routeRevision) {
-                throw new StaleRoute;
-            }
-        }
-
-        return $resolved;
-    }
-
-    /**
-     * @param  list<ExtensionRef>  $actual
-     * @param  list<ExtensionRef>  $expected
-     */
-    private static function sameExtensions(array $actual, array $expected): bool
-    {
-        if (count($actual) !== count($expected)) {
-            return false;
-        }
-        foreach ($expected as $index => $reference) {
-            $other = $actual[$index];
-            if ($other->type !== $reference->type || $other->version !== $reference->version || $other->required !== $reference->required) {
-                return false;
-            }
-            $actualRefs = $other->refs;
-            $expectedRefs = $reference->refs;
-            // Maps have no insertion order semantics; opaque values never undergo numeric coercion.
-            ksort($actualRefs, SORT_STRING);
-            ksort($expectedRefs, SORT_STRING);
-            if ($actualRefs !== $expectedRefs) {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    private function verifyBinding(Selection $selection, ResolvedIsolation $resolved): void
-    {
-        if ($selection->mode === IsolationMode::Central) {
-            return;
-        }
-        $profile = $this->composition->profiles[$selection->expectedProfile->id] ?? null;
-        $capability = is_array($profile) ? ($profile['bindingCapability'] ?? null) : null;
-        $verifier = $this->composition->services['tenant:binding/default'] ?? null;
-        if ($capability === null && $verifier === null) {
-            return;
-        } // Trusted synthetic no-IO resolver profile.
-        if (! is_string($capability) || ! $verifier instanceof BindingVerifier) {
-            throw new TenantFailure('unsupported_capability');
-        }
-        $expected = $resolved->context->context->binding ?? throw new BindingMismatch;
-        $proof = $verifier->verify(new BindingVerificationInput($expected, $resolved->facets->require(new CapabilityId($capability))));
-        if ($proof->expected->resourceRef !== $expected->resourceRef || $proof->expected->incarnation !== $expected->incarnation || $proof->expected->routeRevision !== $expected->routeRevision) {
-            throw new BindingMismatch;
         }
     }
 
@@ -347,7 +242,7 @@ final class SafeTenantRuntime implements TenantRuntime
                     IsolationMode::Single => Selection::single($s->identity ?? throw new BindingMismatch, $s->extensions, $binding),
                     IsolationMode::Tenant => Selection::tenant($s->identity ?? throw new BindingMismatch, $s->expectedProfile, $s->extensions, $binding),
                 };
-                $resolved = $this->resolve($pinned, $previous->purpose);
+                $resolved = $this->selections->resolve($pinned, $previous->purpose);
             }
         } catch (Throwable $failure) {
             $failures[] = $failure;
@@ -371,7 +266,7 @@ final class SafeTenantRuntime implements TenantRuntime
         }
         if ($previous !== null && $resolved !== null) {
             try {
-                $this->verifyBinding($previous->selection, $resolved);
+                $this->selections->verifyBinding($previous->selection, $resolved);
                 $phase = new TransitionContext($resolved->context, $resolved->facets);
                 try {
                     foreach ($previous->selection->extensions as $extension) {
@@ -394,15 +289,15 @@ final class SafeTenantRuntime implements TenantRuntime
             $fatal = new ContextRestoreFailed($failures);
             $this->fatal = $fatal;
             $this->generation++;
-            $this->observe(ObservationKind::RestoreFailed, $frame, null, $fatal);
-            $this->observe(ObservationKind::Poisoned, $frame, null, $fatal);
+            $this->observations->emit(ObservationKind::RestoreFailed, $frame, null, $fatal);
+            $this->observations->emit(ObservationKind::Poisoned, $frame, null, $fatal);
             throw $fatal;
         }
         if ($pop) {
             array_pop($this->frames);
         }
         $this->publish($resolved->context ?? $frame->previous);
-        $this->observe(ObservationKind::Restored, $frame, $this->published);
+        $this->observations->emit(ObservationKind::Restored, $frame, $this->published);
     }
 
     /** @param Closure(ContextState): mixed $callback */
@@ -418,7 +313,7 @@ final class SafeTenantRuntime implements TenantRuntime
             $original = $failure;
             $this->transition = true;
             try {
-                $this->observe(ObservationKind::CallbackFailed, $frame, $frame->resolved->context, $failure);
+                $this->observations->emit(ObservationKind::CallbackFailed, $frame, $frame->resolved->context, $failure);
             } finally {
                 $this->transition = false;
             }
@@ -439,7 +334,7 @@ final class SafeTenantRuntime implements TenantRuntime
                 $this->generation++;
                 $this->transition = true;
                 try {
-                    $this->observe(ObservationKind::Poisoned, $frame, null, $this->fatal);
+                    $this->observations->emit(ObservationKind::Poisoned, $frame, null, $this->fatal);
                 } finally {
                     $this->transition = false;
                 }
@@ -463,22 +358,5 @@ final class SafeTenantRuntime implements TenantRuntime
     {
         $this->published = $state;
         $this->generation++;
-    }
-
-    private function observe(ObservationKind $kind, ?Frame $frame, ?ContextState $subject, ?Throwable $failure = null): void
-    {
-        $reason = $failure instanceof TenantFailure ? $failure->reason() : ($failure === null ? null : 'switch_failed');
-        $causes = $failure instanceof TenantFailure ? array_map(static fn (Throwable $e): string => $e instanceof TenantFailure ? $e->reason() : 'switch_failed', $failure->causes()) : [];
-        $observation = new RuntimeObservation(1, $kind, $frame->correlation ?? bin2hex(random_bytes(16)), $subject, $reason, $causes);
-        foreach ($this->observers as $id => $observer) {
-            try {
-                $observer->observe($observation);
-            } catch (Throwable) {
-                try {
-                    $this->diagnostics?->report(new Diagnostic('observer_failed', (string) $id, $observation->frameCorrelation));
-                } catch (Throwable) { /* Do not recursively diagnose a dead diagnostic transport. */
-                }
-            }
-        }
     }
 }
