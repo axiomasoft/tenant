@@ -1,6 +1,6 @@
 # PostgreSQL catalog
 
-The tables below are created by the four migrations in `Tenant\Postgres\PostgresSchema::migrationPath()`.
+The tables below are created by the five migrations in `Tenant\Postgres\PostgresSchema::migrationPath()`.
 Only `axiomasoft/tenant-postgres` writes to them. Treat them as internal: read receipts through
 `ProvisioningOwner`, not with SQL.
 
@@ -28,6 +28,40 @@ pooled clone), `ready` (claimed and verified), `exporting`, `exported`, `deletin
 `ready`; export and delete may start from `ready`, `exporting` or `exported`.
 
 `tenant_pg_lifecycle_outbox.effect` uses the `observed_effect` vocabulary and has the same CHECK.
+
+### Allowed status changes
+
+A status may only change along the edges below; the database rejects anything else with SQLSTATE `23514`
+(`Illegal status transition`). Writing the current value again is always allowed. The edges are defined by
+`ResourceStatus::next()` and `OperationStatus::next()` and enforced by triggers created in the last
+migration, so a bug or a manual `UPDATE` cannot, for example, reopen a settled receipt or turn a `deleted`
+resource into `ready`.
+
+```mermaid
+stateDiagram-v2
+    [*] --> provisioning
+    provisioning --> pending
+    pending --> provisioning: claimed
+    provisioning --> ready: activated
+    ready --> exporting
+    exporting --> exported
+    exported --> exporting
+    ready --> deleting
+    exporting --> deleting
+    exported --> deleting
+    provisioning --> deleting: unactivated drop
+    deleting --> deleted
+    quarantined --> ready: reopen
+    quarantined --> recovering
+    deleted --> recovering
+    recovering --> quarantined
+    deleted --> quarantined
+```
+
+Any non-terminal resource state may also move to `quarantined` when its outcome cannot be proven.
+
+Operations: `accepted` → `running` or `cancelled`; `running` → `succeeded`, `cancelled` or `unknown`;
+`unknown` → `running` (resumed), `succeeded` or `cancelled`. `succeeded` and `cancelled` never change.
 
 ## The tenant database marker
 

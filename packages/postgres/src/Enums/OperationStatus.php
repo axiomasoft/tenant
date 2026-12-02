@@ -32,4 +32,26 @@ enum OperationStatus: string
     {
         return $this === self::Running || $this === self::Unknown;
     }
+
+    /**
+     * Statuses an operation row may move to from this one. Settled receipts never change; an unproven
+     * one may be resumed, settled or cancelled. Enforced by the `tenant_pg_enforce_operation_transition`
+     * trigger on every operation table; re-writing the same status is always allowed.
+     *
+     * @return list<self>
+     */
+    public function next(): array
+    {
+        return match ($this) {
+            self::Accepted => [self::Running, self::Cancelled],
+            self::Running => [self::Succeeded, self::Cancelled, self::Unknown],
+            self::Unknown => [self::Running, self::Succeeded, self::Cancelled],
+            self::Succeeded, self::Cancelled => [],
+        };
+    }
+
+    public function canMoveTo(self $to): bool
+    {
+        return $this === $to || in_array($to, $this->next(), true);
+    }
 }

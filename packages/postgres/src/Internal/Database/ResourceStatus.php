@@ -49,4 +49,30 @@ enum ResourceStatus: string
     {
         return in_array($this, [self::Ready, self::Exporting, self::Exported], true);
     }
+
+    /**
+     * Statuses a resource may move to from this one. This is the contract the catalog trigger
+     * `tenant_pg_enforce_resource_transition` enforces; re-writing the same status is always allowed.
+     *
+     * @return list<self>
+     */
+    public function next(): array
+    {
+        return match ($this) {
+            self::Provisioning => [self::Pending, self::Ready, self::Deleting, self::Quarantined],
+            self::Pending => [self::Provisioning, self::Quarantined],
+            self::Ready => [self::Exporting, self::Deleting, self::Quarantined],
+            self::Exporting => [self::Exported, self::Deleting, self::Quarantined],
+            self::Exported => [self::Exporting, self::Deleting, self::Quarantined],
+            self::Deleting => [self::Deleted, self::Quarantined],
+            self::Deleted => [self::Recovering, self::Quarantined],
+            self::Quarantined => [self::Ready, self::Recovering],
+            self::Recovering => [self::Quarantined],
+        };
+    }
+
+    public function canMoveTo(self $to): bool
+    {
+        return $this === $to || in_array($to, $this->next(), true);
+    }
 }
