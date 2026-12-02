@@ -458,6 +458,9 @@ it('checks physical drop blockers and publishes anchorless compensation when abs
         $table->string('cluster_id');
         $table->string('database_name');
         $table->string('status');
+        $table->integer('receipt_version');
+        $table->string('observed_effect');
+        $table->boolean('cancel_requested')->default(false);
     });
     $schema->create('tenant_pg_operations', static function (Blueprint $table): void {
         $table->string('id')->primary();
@@ -520,6 +523,8 @@ it('checks physical drop blockers and publishes anchorless compensation when abs
         'cluster_id' => 'cluster-1',
         'database_name' => 'acc_unactivated',
         'status' => 'running',
+        'receipt_version' => 1,
+        'observed_effect' => 'none',
     ]);
 
     $admission = new Admission(static fn (string $purpose, string $target): bool => $target === 'pg:res-row-1');
