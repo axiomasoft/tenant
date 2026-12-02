@@ -19,10 +19,8 @@ use Tenant\Exceptions\Verification\BindingMismatch;
 use Tenant\Exceptions\Verification\StaleIncarnation;
 use Tenant\Postgres\Admission;
 use Tenant\Postgres\ArchiveManifest;
-use Tenant\Postgres\Contracts\ArchiveStore as LegacyArchiveStoreAlias;
 use Tenant\Postgres\Contracts\Lifecycle\ArchiveStore;
 use Tenant\Postgres\Contracts\Lifecycle\RecoveryAnchor;
-use Tenant\Postgres\Contracts\RecoveryAnchor as LegacyRecoveryAnchorAlias;
 use Tenant\Postgres\Data\Binding\ClusterRoute;
 use Tenant\Postgres\Data\Binding\ClusterRouteCatalog;
 use Tenant\Postgres\Data\Binding\PhysicalAccess;
@@ -234,7 +232,7 @@ function setupProvisioningCluster(
 
 function makeStatelessAnchor(): RecoveryAnchor
 {
-    return new class implements LegacyRecoveryAnchorAlias
+    return new class implements RecoveryAnchor
     {
         private string $generation = 'gen-1';
 
@@ -719,7 +717,7 @@ it('supports stateless implementations of legacy ArchiveStore and RecoveryAnchor
         $identity = SuiteDatabaseConnection::pgsqlIdentity();
 
         $anchor = makeStatelessAnchor();
-        $archives = new class implements LegacyArchiveStoreAlias
+        $archives = new class implements ArchiveStore
         {
             /** @var array<string, ArchiveManifest> */
             private array $objects = [];

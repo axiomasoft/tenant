@@ -14,7 +14,6 @@
             "layer": "L1",
             "type": "domain",
             "owns": [
-                "Attributes",
                 "Composition",
                 "Contracts",
                 "Data",

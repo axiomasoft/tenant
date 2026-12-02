@@ -26,10 +26,7 @@
     "autoload": {
         "psr-4": {
             "Tenant\\Laravel\\": "src/"
-        },
-        "files": [
-            "src/aliases.php"
-        ]
+        }
     },
     "extra": {
         "laravel": {

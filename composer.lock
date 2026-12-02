@@ -162,7 +162,7 @@
             "dist": {
                 "type": "path",
                 "url": "packages/core",
-                "reference": "b900a9667e590c268e5db0eb48e6fca88507ebff"
+                "reference": "c7e58fc02ceee93bb62b4ebdd9373f078351ec18"
             },
             "require": {
                 "axiomasoft/packman": "^0.1.2",
@@ -193,10 +193,7 @@
             "autoload": {
                 "psr-4": {
                     "Tenant\\": "src/"
-                },
-                "files": [
-                    "src/aliases.php"
-                ]
+                }
             },
             "license": [
                 "MIT"
@@ -213,7 +210,7 @@
             "dist": {
                 "type": "path",
                 "url": "packages/laravel",
-                "reference": "f90a8990feec51cb111f5cf5ce763c1fd9ecc9ca"
+                "reference": "33b96480de9164cbe4d3446ada08d329d914f52d"
             },
             "require": {
                 "axiomasoft/packman": "^0.1.2",
@@ -264,10 +261,7 @@
             "autoload": {
                 "psr-4": {
                     "Tenant\\Laravel\\": "src/"
-                },
-                "files": [
-                    "src/aliases.php"
-                ]
+                }
             },
             "license": [
                 "MIT"
@@ -284,7 +278,7 @@
             "dist": {
                 "type": "path",
                 "url": "packages/postgres",
-                "reference": "029cb8f913c57ae79a015ddd29723d2ee9ddef02"
+                "reference": "267e0a78147e35f3783959e0905a3b990557a3ef"
             },
             "require": {
                 "axiomasoft/packman": "^0.1.2",
@@ -325,10 +319,7 @@
                 "psr-4": {
                     "Tenant\\Postgres\\": "src/",
                     "Tenant\\Exceptions\\": "src/Exceptions/Public/"
-                },
-                "files": [
-                    "src/aliases.php"
-                ]
+                }
             },
             "license": [
                 "MIT"

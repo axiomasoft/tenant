@@ -252,7 +252,7 @@ final class Scenarios
         Check::failure(fn (): FrameToken => clone $b);
         Check::failure(fn (): SafeTenantRuntime => clone $r->runtime);
         Check::failure(fn (): string => serialize($r->runtime));
-        Check::failure(fn (): mixed => unserialize('O:22:"Tenant\\Data\\FrameToken":0:{}'));
+        Check::failure(fn (): mixed => unserialize(sprintf('O:%d:"%s":0:{}', strlen(FrameToken::class), FrameToken::class)));
         $r->tenant->restore($b);
         Check::reason(fn () => $r->tenant->restore($b), 'invalid_frame_token');
         $r->tenant->restore($a);
