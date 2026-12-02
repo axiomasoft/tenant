@@ -12,7 +12,7 @@ use Tenant\Exceptions\ResourceQuarantined;
 use Tenant\Postgres\Internal\Database\DbRow;
 use Throwable;
 
-/** Extracted unchanged target/session proof from the P4.1 provision journal. */
+/** Runs a physical operation under a session advisory lock keyed by the target database; the work can re-check that the same backend still holds it. */
 #[Internal]
 final readonly class PhysicalFence
 {

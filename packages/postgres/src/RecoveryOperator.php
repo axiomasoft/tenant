@@ -148,7 +148,7 @@ final readonly class RecoveryOperator
                 $rowRef = DbRow::str($row, 'resource_ref');
                 // Durable claim before the marker changes; partial completion stays quarantined.
                 $this->claimRecoveryTarget($row, $incarnation, $revision, $generation);
-                // Reuse the P4.1 exact-marker CAS writer; restore is a different expected
+                // Reuse the provisioning exact-marker CAS writer; restore is a different expected
                 // source marker, not a second stamping engine.
                 $writer = new MarkerWriter(new ConnectionFactory(new Container), $route, $this->runtimeRole, $generation, $marker, $fence);
                 $writer->stamp(new ResourceSnapshot($rowRef, $incarnation, DbRow::int($row, 'template_version'), DbRow::str($row, 'cluster_id'), $rowDatabase));

@@ -56,7 +56,7 @@ final readonly class GuardedCache implements LockProvider, Store
 
             return $result;
         }
-        // The qualified process-local ArrayStore has no native add operation.
+        // The process-local ArrayStore has no native add operation.
         if (! $this->store instanceof ArrayStore) {
             throw new TenantFailure('unsupported_capability');
         }

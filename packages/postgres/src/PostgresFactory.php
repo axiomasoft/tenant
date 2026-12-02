@@ -38,7 +38,7 @@ use Tenant\Postgres\Internal\Database\TemplateIntegrityVerifier;
 use Tenant\Postgres\Internal\Lifecycle\LifecycleJournal;
 use Tenant\Postgres\Internal\Pool\PendingPool;
 
-/** Public composition of the existing P4.1 engine and optional lifecycle/recovery adapters. */
+/** Public composition root for the PostgreSQL owner: claims, binding verification and optional lifecycle/recovery adapters. */
 #[Api(since: '1.0')]
 final class PostgresFactory
 {

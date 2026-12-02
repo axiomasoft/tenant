@@ -5,9 +5,9 @@ use TenantTests\Scenarios;
 
 require_once __DIR__.'/../Support/Scenarios.php';
 
-it('STATE-04 executes original synthetic contract through default and decorator', function (): void {
+it('poisons the runtime when restoration fails', function (): void {
     foreach ([false, true] as $decorated) {
-        $result = Scenarios::execute('STATE-04', $decorated);
+        $result = Scenarios::run('poison', $decorated);
         expect($result['assertions'])->toBeGreaterThan(0);
     }
 });

@@ -5,23 +5,23 @@ use TenantTests\Scenarios;
 
 require_once __DIR__.'/../Support/Scenarios.php';
 
-it('EXT01-PLUGIN executes original synthetic contract through default and decorator', function (): void {
+it('composes namespaced plugin capabilities with one owner', function (): void {
     foreach ([false, true] as $decorated) {
-        $result = Scenarios::execute('EXT01-PLUGIN', $decorated);
+        $result = Scenarios::run('plugin', $decorated);
         expect($result['assertions'])->toBeGreaterThan(0);
     }
 });
 
-it('EXT02-ORDER executes original synthetic contract through default and decorator', function (): void {
+it('orders facilities deterministically, resources before products', function (): void {
     foreach ([false, true] as $decorated) {
-        $result = Scenarios::execute('EXT02-ORDER', $decorated);
+        $result = Scenarios::run('order', $decorated);
         expect($result['assertions'])->toBeGreaterThan(0);
     }
 });
 
-it('EXT02-NEGATIVE executes original synthetic contract through default and decorator', function (): void {
+it('rejects conflicting, missing or unsupported compositions', function (): void {
     foreach ([false, true] as $decorated) {
-        $result = Scenarios::execute('EXT02-NEGATIVE', $decorated);
+        $result = Scenarios::run('negative', $decorated);
         expect($result['assertions'])->toBeGreaterThan(0);
     }
 });

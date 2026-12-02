@@ -11,7 +11,7 @@ use Tenant\Exceptions\TenantFailure;
 use Tenant\Laravel\Configuration\TenantOptions;
 use Tenant\Laravel\Internal\Configuration\FrameworkConfig;
 
-/** @internal Early facility validation, restricted to qualified v1 drivers. */
+/** @internal Early facility validation, restricted to the supported drivers. */
 #[Internal]
 final readonly class FacilitiesValidator
 {

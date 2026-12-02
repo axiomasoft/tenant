@@ -28,8 +28,8 @@ use Tenant\Runtime\SafeTenantRuntime;
 
 require_once __DIR__.'/RuntimeRig.php';
 
-/** Assertions for independently reproduced F1/F2, also run in each archived corpus lane. */
-final class ReviewRegression
+/** Regression assertions for identity, extension, binding-proof and profile-capability bugs fixed earlier. */
+final class RuntimeRegressions
 {
     public static function identities(bool $decorated): array
     {

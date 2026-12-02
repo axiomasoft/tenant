@@ -38,35 +38,21 @@ use Tenant\Runtime\GenerationGuard;
 use Tenant\Runtime\SafeTenantRuntime;
 
 require_once __DIR__.'/RuntimeRig.php';
-require_once __DIR__.'/ReviewRegression.php';
+require_once __DIR__.'/RuntimeRegressions.php';
 
 final class Scenarios
 {
-    public static function execute(string $fixture, bool $decorated): array
+    /** @return array{scenario: string, variant: string, assertions: int} */
+    public static function run(string $scenario, bool $decorated): array
     {
+        $scenarios = ['modes', 'transition', 'nested', 'poison', 'lifetime', 'tokens', 'authority', 'revocation', 'selectionLost', 'plugin', 'order', 'negative', 'snapshots', 'journal', 'events', 'owner'];
+        if (! in_array($scenario, $scenarios, true)) {
+            throw new RuntimeException('Unknown runtime scenario '.$scenario);
+        }
         $before = Check::$count;
-        $rig = new RuntimeRig($decorated);
-        match ($fixture) {
-            'STATE-01' => self::modes($rig),
-            'STATE-02' => self::transition($rig),
-            'STATE-03' => self::nested($rig),
-            'STATE-04' => self::poison($rig),
-            'STATE-05' => self::lifetime($rig),
-            'STATE-06' => self::tokens($rig),
-            'AUTH-01' => self::authority($rig),
-            'AUTH-02' => self::revocation($rig),
-            'SELECT-01' => self::selectionLost($rig),
-            'EXT01-PLUGIN' => self::plugin($rig),
-            'EXT02-ORDER' => self::order($rig),
-            'EXT02-NEGATIVE' => self::negative($rig),
-            'EXT03-SNAPSHOTS' => self::snapshots($rig),
-            'JOURNAL-01' => self::journal($rig),
-            'EXT04-EVENTS', 'EVENT-TRACE-01' => self::events($rig),
-            'EXT05-OWNER' => self::owner($rig),
-            default => throw new RuntimeException('Unknown original fixture '.$fixture),
-        };
+        self::$scenario(new RuntimeRig($decorated));
 
-        return ['fixtureId' => $fixture, 'variant' => $decorated ? 'decorator' : 'default', 'assertions' => Check::$count - $before, 'trace' => $rig->trace, 'lookups' => $rig->resolver->lookups, 'observations' => $rig->observations, 'diagnostics' => $rig->diagnostics];
+        return ['scenario' => $scenario, 'variant' => $decorated ? 'decorator' : 'default', 'assertions' => Check::$count - $before];
     }
 
     public static function modes(RuntimeRig $r): void
@@ -276,10 +262,10 @@ final class Scenarios
         Check::reason(fn (): FrameToken => $r->tenant->enter(RuntimeRig::selection('A', [], new BindingExpectation('A', 'wrong', 'r1')), RuntimeRig::purpose()), 'stale_incarnation');
         Check::reason(fn (): FrameToken => $r->tenant->enter(RuntimeRig::selection('A', [], new BindingExpectation('A', 'i1', 'old')), RuntimeRig::purpose()), 'stale_route');
         $r->tenant->restore($a);
-        $r->trace[] = ['review-F1' => [
-            'identities' => ReviewRegression::identities($r->decorated),
-            'extensions' => ReviewRegression::extensions($r->decorated),
-            'proofs' => ReviewRegression::proofs($r->decorated),
+        $r->trace[] = ['regressions' => [
+            'identities' => RuntimeRegressions::identities($r->decorated),
+            'extensions' => RuntimeRegressions::extensions($r->decorated),
+            'proofs' => RuntimeRegressions::proofs($r->decorated),
         ]];
     }
 
@@ -473,7 +459,7 @@ final class Scenarios
         Check::same($r->trace, $before);
         Check::reason(fn () => $r->builder->register($r->declaration('late')), 'composition_frozen');
         Check::reason(fn (): CompiledComposition => $r->builder->compile(), 'composition_frozen');
-        $r->trace[] = ['review-F2' => ReviewRegression::profileCapabilities($r->decorated)];
+        $r->trace[] = ['profileCapabilities' => RuntimeRegressions::profileCapabilities($r->decorated)];
     }
 
     public static function snapshots(RuntimeRig $r): void

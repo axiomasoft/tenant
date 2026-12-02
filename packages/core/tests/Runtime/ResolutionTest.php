@@ -5,30 +5,30 @@ use TenantTests\Scenarios;
 
 require_once __DIR__.'/../Support/Scenarios.php';
 
-it('AUTH-01 executes original synthetic contract through default and decorator', function (): void {
+it('enters only selections the resolver trusts and admits', function (): void {
     foreach ([false, true] as $decorated) {
-        $result = Scenarios::execute('AUTH-01', $decorated);
+        $result = Scenarios::run('authority', $decorated);
         expect($result['assertions'])->toBeGreaterThan(0);
     }
 });
 
-it('AUTH-02 executes original synthetic contract through default and decorator', function (): void {
+it('re-resolves admission per purpose on enter and restore', function (): void {
     foreach ([false, true] as $decorated) {
-        $result = Scenarios::execute('AUTH-02', $decorated);
+        $result = Scenarios::run('revocation', $decorated);
         expect($result['assertions'])->toBeGreaterThan(0);
     }
 });
 
-it('STATE-01 executes original synthetic contract through default and decorator', function (): void {
+it('keeps missing, central, single and tenant modes distinct', function (): void {
     foreach ([false, true] as $decorated) {
-        $result = Scenarios::execute('STATE-01', $decorated);
+        $result = Scenarios::run('modes', $decorated);
         expect($result['assertions'])->toBeGreaterThan(0);
     }
 });
 
-it('SELECT-01 executes original synthetic contract through default and decorator', function (): void {
+it('keeps the previous context when a selection is lost during activation', function (): void {
     foreach ([false, true] as $decorated) {
-        $result = Scenarios::execute('SELECT-01', $decorated);
+        $result = Scenarios::run('selectionLost', $decorated);
         expect($result['assertions'])->toBeGreaterThan(0);
     }
 });

@@ -7,7 +7,7 @@ namespace Tenant\Postgres\Internal\Claim;
 use InvalidArgumentException;
 use Packman\Attributes\Internal;
 
-/** Same compact sorted UTF8 representation as the P4.1 provisioning intent. */
+/** Compact, key-sorted UTF-8 JSON of a provisioning intent; its hash is the idempotency key. */
 #[Internal]
 final class CanonicalIntent
 {
