@@ -61,8 +61,9 @@ another.
 
 ## Observations and diagnostics
 
-Observers (`ObservationSink`) receive a `RuntimeObservation` for `entered`, `activation_failed`,
-`callback_failed`, `restored`, `restore_failed` and `poisoned`. Each carries the outcome, a frame
+Observers (`ObservationSink`) receive a `RuntimeObservation` whose `kind` is an `ObservationKind`:
+`Entered`, `ActivationFailed`, `CallbackFailed`, `Restored`, `RestoreFailed` or `Poisoned`. Its `outcome`
+(`ObservationOutcome`: `Success`, `Failure`, `Poisoned`) follows from the kind. Each also carries a frame
 correlation ID, the subject context when there is one, and error reasons, never exception messages. An
 observer that throws is ignored and reported to the optional `DiagnosticSink` as `observer_failed`;
 observers cannot change the outcome of a transition.

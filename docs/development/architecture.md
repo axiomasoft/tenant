@@ -40,8 +40,10 @@ flowchart TB
 
 - **Contracts** are the extension points; hosts and adapter packages implement them.
 - **Composition** compiles profiles, participants, services and replacements once and freezes them.
-- **Runtime** is the only place that publishes a context. It owns the frame stack, the generation guard,
-  observations and poisoning.
+- **Runtime** is the only place that publishes a context. `SafeTenantRuntime` owns the frame stack, the
+  generation guard and poisoning. Two stateless internal helpers do the rest: `SelectionResolver` resolves
+  a selection and proves the result matches it (and runs the binding verifier), `ObservationDispatcher`
+  delivers observations and reports failing sinks.
 
 ## Laravel package
 

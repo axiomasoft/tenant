@@ -71,7 +71,7 @@ $owner = PostgresFactory::owner(
 | `queryOperation(OperationRef, Admission)` | Reads the original receipt. |
 | `reconcile(OperationRef, Admission)` | Settles an `unknown` operation once its original backend is provably gone. |
 | `cancelIntent(OperationRef, Admission)` | Records a durable cancellation request. |
-| `requestExport(ExportIntent, OperationKey, Admission)` / `queryExport(ExportRef, Admission)` | Archives a resource and reports the archive state. |
+| `requestExport(ExportIntent, OperationKey, Admission)` / `queryExport(ExportRef, Admission)` | Archives a resource and reports its `ExportState` (`Ready` once the archive is verified). |
 | `requestDelete(DeleteIntent, OperationKey, Admission)` | Drops a database after a verified export. |
 | `dropUnactivated($resourceRef, $incarnation, $claimKey, $admission, $expectedDatabaseOid = null)` | Compensates a provisioned database that was never activated. Pass the original database OID when the database still exists. |
 | `admitRecovery(RecoveryIntent, Admission)` | Returns an operator-only `RecoveryPlan`; see [Recovery](../advanced/recovery). |

@@ -22,10 +22,12 @@ is one of `accepted`, `running`, `succeeded`, `cancelled`, `unknown`, and `obser
 `archived`, `dropped`, `quarantined`, `verified`, `verified_pool`. CHECK constraints enforce both lists,
 which are the values of `OperationStatus` and `ObservedEffect`.
 
-`tenant_pg_resources.status` is not constrained yet. The package writes `provisioning` (allocated or
-being claimed), `pending` (a verified pooled clone), `ready` (claimed and verified), `exporting`,
-`exported`, `deleting`, `deleted`, `quarantined` and `recovering`. Binding resolution admits `ready` and
-`active`; the package itself never writes `active`.
+`tenant_pg_resources.status` is one of `provisioning` (allocated or being claimed), `pending` (a verified
+pooled clone), `ready` (claimed and verified), `exporting`, `exported`, `deleting`, `deleted`,
+`quarantined` and `recovering`, enforced by a CHECK constraint. Ordinary binding resolution admits only
+`ready`; export and delete may start from `ready`, `exporting` or `exported`.
+
+`tenant_pg_lifecycle_outbox.effect` uses the `observed_effect` vocabulary and has the same CHECK.
 
 ## The tenant database marker
 
