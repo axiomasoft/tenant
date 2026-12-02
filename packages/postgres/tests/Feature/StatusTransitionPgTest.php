@@ -108,5 +108,5 @@ it('claims a recovery target only from quarantined, deleted or recovering resour
 })->with(['quarantined', 'deleted', 'recovering']);
 
 it('refuses to claim a recovery target that is in service or in flight', function (string $status): void {
-    expect(fn () => claimRecoveryFrom($this->fixture, $status))->toThrow(ResourceQuarantined::class);
+    expect(fn (): object => claimRecoveryFrom($this->fixture, $status))->toThrow(ResourceQuarantined::class);
 })->with(['ready', 'provisioning', 'pending', 'exporting', 'exported', 'deleting']);
