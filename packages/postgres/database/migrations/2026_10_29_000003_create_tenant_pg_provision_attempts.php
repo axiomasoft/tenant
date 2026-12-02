@@ -29,6 +29,7 @@ return new class extends PackmanMigration
             $table->unsignedInteger('attempt_generation');
             $table->unsignedInteger('receipt_version');
             $table->string('observed_effect', 32);
+            $table->boolean('cancel_requested')->default(false);
         });
     }
 

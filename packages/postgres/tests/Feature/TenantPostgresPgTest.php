@@ -34,7 +34,7 @@ beforeEach(function (): void {
 
 it('migrates TenantPostgresSchemaSets via PackmanMigration onto PostgreSQL and runs catalog/runtime checks', function (): void {
     $migrationFiles = glob(PostgresSchema::migrationPath().'/*.php');
-    expect($migrationFiles)->toBeArray()->toHaveCount(7);
+    expect($migrationFiles)->toBeArray()->toHaveCount(4);
     foreach ($migrationFiles ?: [] as $file) {
         $migration = require $file;
         expect($migration)->toBeInstanceOf(PackmanMigration::class);

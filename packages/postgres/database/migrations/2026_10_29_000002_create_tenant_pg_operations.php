@@ -10,14 +10,6 @@ return new class extends PackmanMigration
 {
     public function up(): void
     {
-        Schema::table('tenant_pg_resources', function (Blueprint $table): void {
-            $table->string('resource_ref', 128)->nullable()->unique();
-            $table->string('incarnation', 128)->nullable();
-            $table->string('database_name', 63)->nullable()->unique();
-            $table->string('route_revision', 128)->nullable();
-            $table->string('recovery_generation', 128)->nullable();
-        });
-
         Schema::create('tenant_pg_operations', function (Blueprint $table): void {
             $this->uuidPrimary($table);
             $table->string('key_hash', 64)->unique();
@@ -38,8 +30,5 @@ return new class extends PackmanMigration
     public function down(): void
     {
         Schema::dropIfExists('tenant_pg_operations');
-        Schema::table('tenant_pg_resources', function (Blueprint $table): void {
-            $table->dropColumn(['resource_ref', 'incarnation', 'database_name', 'route_revision', 'recovery_generation']);
-        });
     }
 };
