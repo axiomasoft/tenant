@@ -33,6 +33,7 @@ use Tenant\Data\Context\Purpose;
 use Tenant\Data\Context\Selection;
 use Tenant\Data\Verification\BindingVerificationInput;
 use Tenant\Data\Verification\VerifiedBinding;
+use Tenant\Enums\IsolationMode;
 use Tenant\Exceptions\Context\ScopeRequired;
 use Tenant\Exceptions\TenantFailure;
 use Tenant\Exceptions\Verification\BindingMismatch;
@@ -218,7 +219,7 @@ final class LaravelRuntimeFactory
     {
         $state = FrameworkConfig::service($app, SafeTenantRuntime::class, SafeTenantRuntime::class)->current();
         $context = $state->context ?? throw new ScopeRequired;
-        $selection = $context->mode === 'single'
+        $selection = $context->mode === IsolationMode::Single
             ? Selection::single($context->identity, $context->extensions, $context->binding)
             : Selection::tenant($context->identity, $context->profile, $context->extensions, $context->binding);
 

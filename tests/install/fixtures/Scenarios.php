@@ -19,6 +19,8 @@ use Tenant\Data\Context\Purpose;
 use Tenant\Data\Context\ResolvedIsolation;
 use Tenant\Data\Context\Selection;
 use Tenant\Data\Verification\BindingExpectation;
+use Tenant\Enums\ContextKind;
+use Tenant\Enums\IsolationMode;
 use Tenant\Tenant;
 
 require_once __DIR__.'/SingleHost.php';
@@ -38,7 +40,7 @@ function singleScenario(): void
     $tenant = new Tenant(new SingleHost);
     $purpose = new Purpose('acme:install');
     $value = $tenant->run(selection('A', new BindingExpectation('A', 'i1', 'r1')), $purpose, fn (ContextState $s) => $s);
-    verify($value->kind === 'active' && $value->context?->mode === 'single' && $value->context->identity->id === 'A', 'single A');
+    verify($value->kind === ContextKind::Active && $value->context?->mode === IsolationMode::Single && $value->context->identity->id === 'A', 'single A');
     foreach ([selection('B', new BindingExpectation('A', 'i1', 'r1')), selection('A', null)] as $bad) {
         try {
             $tenant->enter($bad, $purpose);
@@ -106,5 +108,5 @@ function pluginScenario(): void
     $host->register(new ParticipantDeclaration('acme:consumer', 1, 'resource', [], [new CapabilityId('acme:resolver')], [], [], [], null, $factory));
     $compiled = $host->compile();
     $resolved = $compiled->services['tenant:resolver/default'];
-    verify($resolved === $decorator && $decorator->resolve(Selection::central(new ProfileRef('central', 1)), new Purpose('acme:install'))->context->kind === 'central' && $decorator->calls === 1, 'decorator');
+    verify($resolved === $decorator && $decorator->resolve(Selection::central(new ProfileRef('central', 1)), new Purpose('acme:install'))->context->kind === ContextKind::Central && $decorator->calls === 1, 'decorator');
 }

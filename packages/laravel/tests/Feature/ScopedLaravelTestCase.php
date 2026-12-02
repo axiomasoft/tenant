@@ -20,6 +20,7 @@ use Tenant\Data\Context\Purpose;
 use Tenant\Data\Context\ResolvedIsolation;
 use Tenant\Data\Context\Selection;
 use Tenant\Data\Verification\BindingExpectation;
+use Tenant\Enums\IsolationMode;
 use Tenant\Laravel\Data\ScopeDescriptor;
 use Tenant\Laravel\TenantServiceProvider;
 
@@ -64,7 +65,7 @@ abstract class ScopedLaravelTestCase extends PackageTestCase
 
             public function resolve(Selection $selection, Purpose $purpose): ResolvedIsolation
             {
-                if ($selection->mode === 'central') {
+                if ($selection->mode === IsolationMode::Central) {
                     return new ResolvedIsolation(ContextState::central(), new FacetBindings([]));
                 }
 

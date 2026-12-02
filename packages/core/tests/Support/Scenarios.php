@@ -30,6 +30,8 @@ use Tenant\Data\Runtime\RuntimeObservation;
 use Tenant\Data\Verification\BindingExpectation;
 use Tenant\Data\Verification\BindingVerificationInput;
 use Tenant\Data\Verification\VerifiedBinding;
+use Tenant\Enums\ContextKind;
+use Tenant\Enums\IsolationMode;
 use Tenant\Exceptions\Context\ContextRestoreFailed;
 use Tenant\Exceptions\Context\SelectionLost;
 use Tenant\Exceptions\TenantFailure;
@@ -57,18 +59,18 @@ final class Scenarios
 
     public static function modes(RuntimeRig $r): void
     {
-        Check::same($r->tenant->current()->kind, 'missing');
+        Check::same($r->tenant->current()->kind, ContextKind::Missing);
         Check::reason(fn (): GenerationGuard => $r->runtime->guard(), 'missing');
         $central = $r->tenant->enter(Selection::central(new ProfileRef('php-scoped', 1)), RuntimeRig::purpose());
-        Check::same($r->tenant->current()->kind, 'central');
+        Check::same($r->tenant->current()->kind, ContextKind::Central);
         Check::reason(fn (): GenerationGuard => $r->runtime->guard(), 'denied');
         $r->tenant->restore($central);
-        Check::same($r->tenant->current()->kind, 'missing');
+        Check::same($r->tenant->current()->kind, ContextKind::Missing);
         $a = $r->enter('A');
-        Check::same($r->tenant->current()->context->mode, 'tenant');
+        Check::same($r->tenant->current()->context->mode, IsolationMode::Tenant);
         $r->tenant->restore($a);
         $a = $r->tenant->enter(Selection::single(new IsolationIdentity('acct', 'A')), RuntimeRig::purpose());
-        Check::same($r->tenant->current()->context->mode, 'single');
+        Check::same($r->tenant->current()->context->mode, IsolationMode::Single);
         Check::reason(fn (): FrameToken => $r->tenant->enter(Selection::single(new IsolationIdentity('acct', 'B')), RuntimeRig::purpose()), 'denied');
         $r->tenant->restore($a);
         unset($r->resolver->catalog['A']);
@@ -106,9 +108,9 @@ final class Scenarios
             return 'result';
         });
         Check::same($value, 'result');
-        Check::same($r->tenant->current()->kind, 'central');
+        Check::same($r->tenant->current()->kind, ContextKind::Central);
         $r->tenant->restore($central);
-        Check::same($r->tenant->current()->kind, 'missing');
+        Check::same($r->tenant->current()->kind, ContextKind::Missing);
         // Every prepare and activate position, including partial prepare mutation.
         foreach (['prepare', 'activate'] as $phase) {
             foreach (['cache', 'db', 'h1', 'h2'] as $id) {

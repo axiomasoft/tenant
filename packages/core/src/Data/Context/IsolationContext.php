@@ -7,6 +7,7 @@ namespace Tenant\Data\Context;
 use InvalidArgumentException;
 use Packman\Attributes\Api;
 use Tenant\Data\Verification\BindingExpectation;
+use Tenant\Enums\IsolationMode;
 use Tenant\Internal\Validation\ArraySnapshot;
 use Tenant\Internal\Validation\Validate;
 
@@ -17,9 +18,9 @@ final readonly class IsolationContext
     public array $extensions;
 
     /** @param list<ExtensionRef> $extensions */
-    public function __construct(public string $mode, public IsolationIdentity $identity, public ProfileRef $profile, public BindingExpectation $binding, array $extensions = [])
+    public function __construct(public IsolationMode $mode, public IsolationIdentity $identity, public ProfileRef $profile, public BindingExpectation $binding, array $extensions = [])
     {
-        if (! in_array($mode, ['tenant', 'single'], true)) {
+        if ($mode === IsolationMode::Central) {
             throw new InvalidArgumentException('Invalid context');
         }
         Validate::extensions($extensions);

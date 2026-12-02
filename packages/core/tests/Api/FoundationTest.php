@@ -19,6 +19,8 @@ use Tenant\Data\Context\ProfileRef;
 use Tenant\Data\Context\Purpose;
 use Tenant\Data\Context\Selection;
 use Tenant\Data\Verification\BindingExpectation;
+use Tenant\Enums\ContextKind;
+use Tenant\Enums\IsolationMode;
 use Tenant\Exceptions\TenantFailure;
 
 function declaration(string $id, array $provides = [], array $requires = [], array $slots = [], ?string $replaces = null): ParticipantDeclaration
@@ -52,9 +54,9 @@ it('preserves identity bytes and rejects invalid or non-normalized input', funct
 
 it('distinguishes missing central and active single', function (): void {
     $identity = new IsolationIdentity('acme', 'A');
-    $context = new IsolationContext('single', $identity, new ProfileRef('single', 1), new BindingExpectation('A', 'i1', 'r1'));
-    expect(ContextState::missing()->kind)->toBe('missing')
-        ->and(ContextState::central()->kind)->toBe('central')
+    $context = new IsolationContext(IsolationMode::Single, $identity, new ProfileRef('single', 1), new BindingExpectation('A', 'i1', 'r1'));
+    expect(ContextState::missing()->kind)->toBe(ContextKind::Missing)
+        ->and(ContextState::central()->kind)->toBe(ContextKind::Central)
         ->and(ContextState::active($context)->context->identity)->toBe($identity)
         ->and(Selection::single($identity)->expectedProfile->id)->toBe('single');
     new Purpose('acme:job');

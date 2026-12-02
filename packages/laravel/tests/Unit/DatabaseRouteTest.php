@@ -17,6 +17,7 @@ use Tenant\Data\Context\IsolationIdentity;
 use Tenant\Data\Context\ProfileRef;
 use Tenant\Data\Context\ResolvedIsolation;
 use Tenant\Data\Verification\BindingExpectation;
+use Tenant\Enums\IsolationMode;
 use Tenant\Laravel\Data\ResourceDescriptor;
 use Tenant\Laravel\Internal\Configuration\FrameworkConfig;
 use Tenant\Laravel\Internal\Facilities\DatabaseFacility;
@@ -101,7 +102,7 @@ it('keeps central application settings and refuses a route that inherits central
 function databaseRoutePhase(ResourceDescriptor $descriptor): PhaseContext
 {
     $resolved = new ResolvedIsolation(ContextState::active(new IsolationContext(
-        'tenant',
+        IsolationMode::Tenant,
         new IsolationIdentity('host', 'tenant-a'),
         new ProfileRef('laravel-pg-database', 1),
         new BindingExpectation('resource:a', 'incarnation:1', 'route:1'),

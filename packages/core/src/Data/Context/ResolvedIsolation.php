@@ -8,13 +8,14 @@ use InvalidArgumentException;
 use LogicException;
 use Packman\Attributes\Spi;
 use Packman\Attributes\SpiKind;
+use Tenant\Enums\ContextKind;
 
 #[Spi(kind: SpiKind::Call, since: '1.0')]
 final readonly class ResolvedIsolation
 {
     public function __construct(public ContextState $context, public FacetBindings $facets)
     {
-        if ($context->kind === 'missing') {
+        if ($context->kind === ContextKind::Missing) {
             throw new InvalidArgumentException('Resolver cannot return missing');
         }
     }

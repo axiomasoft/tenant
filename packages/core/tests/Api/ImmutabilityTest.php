@@ -15,6 +15,7 @@ use Tenant\Data\Context\ProfileRef;
 use Tenant\Data\Context\Selection;
 use Tenant\Data\Runtime\RuntimeObservation;
 use Tenant\Data\Verification\BindingExpectation;
+use Tenant\Enums\IsolationMode;
 use TenantTests\RuntimeRig;
 
 require_once __DIR__.'/../Support/RuntimeRig.php';
@@ -28,7 +29,7 @@ it('freezes extension values and selection lists even when callers pass PHP refe
     $extensions = [&$extension];
     $tenant = Selection::tenant($identity, $profile, $extensions);
     $single = Selection::single($identity, $extensions);
-    $context = new IsolationContext('tenant', $identity, $profile, new BindingExpectation('A', 'i1', 'r1'), $extensions);
+    $context = new IsolationContext(IsolationMode::Tenant, $identity, $profile, new BindingExpectation('A', 'i1', 'r1'), $extensions);
 
     $target = 'W2';
     $extension = new ExtensionRef('acme:selection', 1, true, ['selection' => 'W2']);

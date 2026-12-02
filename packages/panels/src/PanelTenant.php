@@ -16,6 +16,8 @@ use Tenant\Contracts\Runtime\TenantRuntime;
 use Tenant\Data\Context\ContextState;
 use Tenant\Data\Context\Purpose;
 use Tenant\Data\Context\Selection;
+use Tenant\Enums\ContextKind;
+use Tenant\Enums\IsolationMode;
 use Tenant\Exceptions\Context\ContextDenied;
 use Tenant\Exceptions\Context\ScopeRequired;
 use Tenant\Panels\Contracts\PanelScopeResolver;
@@ -47,7 +49,7 @@ final readonly class PanelTenant
     ): mixed {
         $panel = $this->panels->get($panelId);
         $this->assertScope($panel, $scopeType, $scopeId);
-        if ($panel->tenantMode() === TenantMode::Required && $selection->mode === 'central') {
+        if ($panel->tenantMode() === TenantMode::Required && $selection->mode === IsolationMode::Central) {
             throw new ContextDenied;
         }
 
@@ -69,16 +71,16 @@ final readonly class PanelTenant
 
     private function admitContext(Panel $panel, ContextState $context, object $subject, ?string $scopeType, ?string $scopeId): AdmissionResult
     {
-        if ($context->kind === 'missing') {
+        if ($context->kind === ContextKind::Missing) {
             throw new ScopeRequired;
         }
-        if ($panel->tenantMode() === TenantMode::Required && $context->kind !== 'active') {
+        if ($panel->tenantMode() === TenantMode::Required && $context->kind !== ContextKind::Active) {
             throw new ContextDenied;
         }
 
         $scope = $this->scopes->resolve($panel, $context);
         $centralScope = in_array($scope->id(), ['global', 'system'], true);
-        if (($context->kind === 'central') !== $centralScope || serialize($this->runtime->current()) !== serialize($context)) {
+        if (($context->kind === ContextKind::Central) !== $centralScope || serialize($this->runtime->current()) !== serialize($context)) {
             throw new ContextDenied;
         }
 

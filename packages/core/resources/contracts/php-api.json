@@ -1500,7 +1500,7 @@
                 },
                 "kind": {
                     "flags": 1,
-                    "type": "string",
+                    "type": "Tenant\\Enums\\ContextKind",
                     "readonly": true,
                     "visibility": "public",
                     "static": false,
@@ -1745,7 +1745,7 @@
                     "parameters": [
                         {
                             "name": "mode",
-                            "type": "string",
+                            "type": "Tenant\\Enums\\IsolationMode",
                             "by_reference": false,
                             "variadic": false,
                             "optional": false,
@@ -2180,7 +2180,7 @@
                 },
                 "mode": {
                     "flags": 1,
-                    "type": "string",
+                    "type": "Tenant\\Enums\\IsolationMode",
                     "readonly": true,
                     "visibility": "public",
                     "static": false,
@@ -2631,6 +2631,66 @@
             "enum_backing": null,
             "enum_cases": [],
             "spi_kind": "call"
+        },
+        "Tenant\\Enums\\ContextKind": {
+            "kind": "enum",
+            "layer": "api",
+            "since": "1.0",
+            "final": true,
+            "readonly": false,
+            "abstract": false,
+            "extends": [],
+            "implements": [],
+            "uses": [],
+            "doc": [],
+            "methods": {},
+            "properties": {},
+            "constants": [],
+            "enum_backing": "string",
+            "enum_cases": [
+                {
+                    "name": "Missing",
+                    "value": "'missing'"
+                },
+                {
+                    "name": "Central",
+                    "value": "'central'"
+                },
+                {
+                    "name": "Active",
+                    "value": "'active'"
+                }
+            ]
+        },
+        "Tenant\\Enums\\IsolationMode": {
+            "kind": "enum",
+            "layer": "api",
+            "since": "1.0",
+            "final": true,
+            "readonly": false,
+            "abstract": false,
+            "extends": [],
+            "implements": [],
+            "uses": [],
+            "doc": [],
+            "methods": {},
+            "properties": {},
+            "constants": [],
+            "enum_backing": "string",
+            "enum_cases": [
+                {
+                    "name": "Tenant",
+                    "value": "'tenant'"
+                },
+                {
+                    "name": "Single",
+                    "value": "'single'"
+                },
+                {
+                    "name": "Central",
+                    "value": "'central'"
+                }
+            ]
         },
         "Tenant\\Errors\\Enums\\TenantErrorCode": {
             "kind": "enum",

@@ -24,6 +24,7 @@ use Tenant\Data\Runtime\FrameToken;
 use Tenant\Data\Verification\BindingExpectation;
 use Tenant\Data\Verification\BindingVerificationInput;
 use Tenant\Data\Verification\VerifiedBinding;
+use Tenant\Enums\ContextKind;
 use Tenant\Runtime\SafeTenantRuntime;
 
 require_once __DIR__.'/RuntimeRig.php';
@@ -55,7 +56,7 @@ final class RuntimeRegressions
                 Check::same($call(), $selected);
                 Check::same($callback, true); // New equal identity/profile DTO objects must be accepted.
             }
-            Check::same($runtime->current()->kind, 'missing');
+            Check::same($runtime->current()->kind, ContextKind::Missing);
             $records[] = ['selected' => $selected, 'returned' => $returned, 'callback' => $callback, 'trace' => $rig->trace];
         }
 
@@ -88,7 +89,7 @@ final class RuntimeRegressions
                 Check::reason(fn (): FrameToken => $runtime->enter($selection, RuntimeRig::purpose()), 'selection_lost');
                 Check::same($rig->cells, []);
             }
-            Check::same($runtime->current()->kind, 'missing');
+            Check::same($runtime->current()->kind, ContextKind::Missing);
             $records[] = ['case' => $case, 'selected' => $wanted, 'returned' => $returned, 'trace' => $rig->trace];
         }
 
@@ -131,7 +132,7 @@ final class RuntimeRegressions
                 Check::reason($call, 'binding_mismatch');
                 Check::same($callback, false);
             }
-            Check::same($runtime->current()->kind, 'missing');
+            Check::same($runtime->current()->kind, ContextKind::Missing);
             Check::same($rig->cells['value'], 'missing'); // Partial resource activation was restored.
             Check::truth(in_array('verify:value:1', $rig->trace, true), 'all started verification attempted');
             $records[] = ['case' => $case, 'callback' => $callback, 'trace' => $rig->trace];
@@ -174,7 +175,7 @@ final class RuntimeRegressions
                 $runtime = self::wrap(new SafeTenantRuntime($resolver, $compiled), $decorated);
                 Check::same($runtime->run(self::selection('1'), RuntimeRig::purpose(), fn (): string => 'executed'), 'executed');
                 Check::same($resolver->lookups, 1);
-                Check::same($runtime->current()->kind, 'missing');
+                Check::same($runtime->current()->kind, ContextKind::Missing);
             } else {
                 Check::reason(fn (): CompiledComposition => $builder->compile(), $case === 'ambiguous' ? 'ambiguous_capability' : 'unsupported_capability');
                 Check::same($resolver->lookups, 0);

@@ -15,6 +15,7 @@ use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Symfony\Component\Process\Process;
 use Tenant\Data\Context\Selection;
+use Tenant\Enums\ContextKind;
 use Tenant\Exceptions\TenantFailure;
 use Tenant\Laravel\Http\ContextRequestBoundary;
 use TenantTests\RuntimeRig;
@@ -52,7 +53,7 @@ it('clears resident authentication and session data before even a refused host s
         ->toThrow(RuntimeException::class, 'untrusted host')
         ->and($store->all())->toBe([])
         ->and($this->auth->guard()->user())->toBeNull()
-        ->and($this->rig->runtime->current()->kind)->toBe('missing');
+        ->and($this->rig->runtime->current()->kind)->toBe(ContextKind::Missing);
 });
 
 it('clears resident state when activation refuses the selected context', function (): void {
@@ -70,7 +71,7 @@ it('clears resident state when activation refuses the selected context', functio
         ->toThrow(TenantFailure::class)
         ->and($this->sessions->driver()->all())->toBe([])
         ->and($this->auth->guard()->user())->toBeNull()
-        ->and($this->rig->runtime->current()->kind)->toBe('missing');
+        ->and($this->rig->runtime->current()->kind)->toBe(ContextKind::Missing);
 });
 
 it('preserves buffered response handling and cleans up after termination failures', function (bool $fails): void {
@@ -93,7 +94,7 @@ it('preserves buffered response handling and cleans up after termination failure
     }
 
     expect($this->sessions->driver()->all())->toBe([])
-        ->and($this->rig->runtime->current()->kind)->toBe('missing');
+        ->and($this->rig->runtime->current()->kind)->toBe(ContextKind::Missing);
 })->with([false, true]);
 
 it('refuses returning deferred response IO outside the active context', function (string $type): void {
@@ -112,7 +113,7 @@ it('refuses returning deferred response IO outside the active context', function
     expect(fn (): Response => $boundary->handle(Request::create('/'), $this->kernel))
         ->toThrow(TenantFailure::class, 'unsupported_capability')
         ->and($sent)->toBeFalse()
-        ->and($this->rig->runtime->current()->kind)->toBe('missing');
+        ->and($this->rig->runtime->current()->kind)->toBe(ContextKind::Missing);
 })->with(['stream', 'file']);
 
 it('sends deferred content before termination and restores the context even on send failure', function (bool $fails): void {
@@ -152,7 +153,7 @@ it('sends deferred content before termination and restores the context even on s
 
     expect($events)->toBe(['handle', 'send', 'terminate'])
         ->and($this->sessions->driver()->all())->toBe([])
-        ->and($this->rig->runtime->current()->kind)->toBe('missing');
+        ->and($this->rig->runtime->current()->kind)->toBe(ContextKind::Missing);
 })->with([false, true]);
 
 it('reads binary download content before restoring the tenant context', function (): void {
@@ -187,7 +188,7 @@ it('reads binary download content before restoring the tenant context', function
     }
 
     expect($content)->toBe('tenant download')
-        ->and($this->rig->runtime->current()->kind)->toBe('missing');
+        ->and($this->rig->runtime->current()->kind)->toBe(ContextKind::Missing);
 });
 
 it('stops a process when host selection leaks a foreign frame even if selection throws', function (string $mode): void {
@@ -237,5 +238,5 @@ it('supports an HTTP boundary nested in an explicit outer tenant frame', functio
         $boundary->handle(Request::create('/'), $this->kernel);
         expect($this->rig->runtime->current()->context?->identity->id)->toBe('B');
     });
-    expect($this->rig->runtime->current()->kind)->toBe('missing');
+    expect($this->rig->runtime->current()->kind)->toBe(ContextKind::Missing);
 });

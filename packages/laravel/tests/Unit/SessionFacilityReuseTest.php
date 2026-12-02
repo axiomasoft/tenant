@@ -20,6 +20,7 @@ use Tenant\Data\Context\IsolationIdentity;
 use Tenant\Data\Context\ProfileRef;
 use Tenant\Data\Context\ResolvedIsolation;
 use Tenant\Data\Verification\BindingExpectation;
+use Tenant\Enums\IsolationMode;
 use Tenant\Laravel\Data\ScopeDescriptor;
 use Tenant\Laravel\Internal\Configuration\FrameworkConfig;
 use Tenant\Laravel\Internal\Facilities\GuardedSessionHandler;
@@ -170,7 +171,7 @@ it('refuses a symlinked session root or ancestor before creating the directory',
 function sessionReusePhase(string $base, string $sessionRoot): PhaseContext
 {
     $resolved = new ResolvedIsolation(ContextState::active(new IsolationContext(
-        'tenant',
+        IsolationMode::Tenant,
         new IsolationIdentity('host', 'tenant-a'),
         new ProfileRef('laravel-scoped', 1),
         new BindingExpectation('resource:a', 'incarnation:1', 'route:1'),

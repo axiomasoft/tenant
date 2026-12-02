@@ -28,6 +28,8 @@ use Tenant\Data\Runtime\Diagnostic;
 use Tenant\Data\Runtime\FrameToken;
 use Tenant\Data\Runtime\RuntimeObservation;
 use Tenant\Data\Verification\BindingVerificationInput;
+use Tenant\Enums\ContextKind;
+use Tenant\Enums\IsolationMode;
 use Tenant\Exceptions\Context\ContextDenied;
 use Tenant\Exceptions\Context\ContextRestoreFailed;
 use Tenant\Exceptions\Context\ContextSwitchFailed;
@@ -133,10 +135,10 @@ final class SafeTenantRuntime implements TenantRuntime
     public function guard(): GenerationGuard
     {
         $this->check();
-        if ($this->published->kind === 'missing') {
+        if ($this->published->kind === ContextKind::Missing) {
             throw new ScopeRequired;
         }
-        if ($this->published->kind !== 'active') {
+        if ($this->published->kind !== ContextKind::Active) {
             throw new ContextDenied;
         }
         $generation = $this->generation;
@@ -213,7 +215,7 @@ final class SafeTenantRuntime implements TenantRuntime
     private function resolve(Selection $selection, Purpose $purpose): ResolvedIsolation
     {
         $profile = $this->composition->profiles[$selection->expectedProfile->id] ?? null;
-        if (! is_array($profile) || ($profile['version'] ?? null) !== $selection->expectedProfile->version || ! is_array($profile['modes'] ?? null) || ! in_array($selection->mode, $profile['modes'], true)) {
+        if (! is_array($profile) || ($profile['version'] ?? null) !== $selection->expectedProfile->version || ! is_array($profile['modes'] ?? null) || ! in_array($selection->mode->value, $profile['modes'], true)) {
             throw new UnsupportedProfile;
         }
         if (isset($profile['bindingCapability']) && (! is_string($profile['bindingCapability']) || ! ($this->composition->services['tenant:binding/default'] ?? null) instanceof BindingVerifier)) {
@@ -225,7 +227,7 @@ final class SafeTenantRuntime implements TenantRuntime
             }
         }
         $resolved = $this->resolver->resolve($selection, $purpose);
-        if ($selection->mode !== 'central' && is_string($profile['bindingCapability'] ?? null)) {
+        if ($selection->mode !== IsolationMode::Central && is_string($profile['bindingCapability'] ?? null)) {
             try {
                 $resolved->facets->require(new CapabilityId($profile['bindingCapability']));
             } catch (OutOfBoundsException $failure) {
@@ -233,8 +235,8 @@ final class SafeTenantRuntime implements TenantRuntime
             }
         }
         $context = $resolved->context->context;
-        if ($selection->mode === 'central') {
-            if ($resolved->context->kind !== 'central') {
+        if ($selection->mode === IsolationMode::Central) {
+            if ($resolved->context->kind !== ContextKind::Central) {
                 throw new BindingMismatch;
             }
 
@@ -291,7 +293,7 @@ final class SafeTenantRuntime implements TenantRuntime
 
     private function verifyBinding(Selection $selection, ResolvedIsolation $resolved): void
     {
-        if ($selection->mode === 'central') {
+        if ($selection->mode === IsolationMode::Central) {
             return;
         }
         $profile = $this->composition->profiles[$selection->expectedProfile->id] ?? null;
@@ -339,9 +341,9 @@ final class SafeTenantRuntime implements TenantRuntime
                 $s = $previous->selection;
                 $binding = $previous->resolved->context->context?->binding;
                 $pinned = match ($s->mode) {
-                    'central' => Selection::central($s->expectedProfile),
-                    'single' => Selection::single($s->identity ?? throw new BindingMismatch, $s->extensions, $binding),
-                    default => Selection::tenant($s->identity ?? throw new BindingMismatch, $s->expectedProfile, $s->extensions, $binding),
+                    IsolationMode::Central => Selection::central($s->expectedProfile),
+                    IsolationMode::Single => Selection::single($s->identity ?? throw new BindingMismatch, $s->extensions, $binding),
+                    IsolationMode::Tenant => Selection::tenant($s->identity ?? throw new BindingMismatch, $s->expectedProfile, $s->extensions, $binding),
                 };
                 $resolved = $this->resolve($pinned, $previous->purpose);
             }

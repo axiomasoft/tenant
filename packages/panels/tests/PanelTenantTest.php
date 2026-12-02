@@ -16,6 +16,8 @@ use Tenant\Data\Context\IsolationIdentity;
 use Tenant\Data\Context\ProfileRef;
 use Tenant\Data\Context\Selection;
 use Tenant\Data\Verification\BindingExpectation;
+use Tenant\Enums\ContextKind;
+use Tenant\Enums\IsolationMode;
 use Tenant\Exceptions\Context\ContextDenied;
 use Tenant\Exceptions\Context\ScopeRequired;
 use Tenant\Exceptions\Verification\StaleIncarnation;
@@ -54,7 +56,7 @@ it('admits only after activation and restores nested tenant state through the se
 
     expect($host->seen[0][0])->toBe('acct:B')
         ->and($host->seen[0][2]['db'])->toBe('B')
-        ->and($host->rig->runtime->current()->kind)->toBe('missing');
+        ->and($host->rig->runtime->current()->kind)->toBe(ContextKind::Missing);
 })->with([false, true]);
 
 it('restores the outer frame on denial and policy or application failure', function (string $failure): void {
@@ -102,7 +104,7 @@ it('requires an explicit context and never promotes missing or central to a requ
         ->toThrow(ContextDenied::class);
     expect($host->rig->resolver->lookups)->toBe([]);
     $result = $bridge->run('control', $central, new PanelUser, RuntimeRig::purpose(), static fn (ContextState $context, AdmissionResult $admission): string => $admission->tenant->id());
-    expect($result)->toBe('global')->and($host->rig->runtime->current()->kind)->toBe('missing');
+    expect($result)->toBe('global')->and($host->rig->runtime->current()->kind)->toBe(ContextKind::Missing);
 });
 
 it('refuses projections between central and tenant authorization scopes', function (bool $central): void {
@@ -111,7 +113,7 @@ it('refuses projections between central and tenant authorization scopes', functi
     $selection = $central ? Selection::central(new ProfileRef('php-scoped', 1)) : RuntimeRig::selection('A');
     expect(fn () => $this->app->make(PanelTenant::class)->run('control', $selection, new PanelUser, RuntimeRig::purpose(), static fn (): null => null))
         ->toThrow(ContextDenied::class);
-    expect($host->seen)->toBe([])->and($host->rig->runtime->current()->kind)->toBe('missing');
+    expect($host->seen)->toBe([])->and($host->rig->runtime->current()->kind)->toBe(ContextKind::Missing);
 })->with([false, true]);
 
 it('uses fresh runtime verification before panel admission', function (): void {
@@ -119,7 +121,7 @@ it('uses fresh runtime verification before panel admission', function (): void {
     $selection = RuntimeRig::selection('A', binding: new BindingExpectation('A', 'old', 'r1'));
     expect(fn () => $this->app->make(PanelTenant::class)->run('workspace', $selection, new PanelUser, RuntimeRig::purpose(), static fn (): null => null))
         ->toThrow(StaleIncarnation::class);
-    expect($host->seen)->toBe([])->and($host->rig->runtime->current()->kind)->toBe('missing');
+    expect($host->seen)->toBe([])->and($host->rig->runtime->current()->kind)->toBe(ContextKind::Missing);
 });
 
 it('supports the single-installation profile through the same panel adapter', function (): void {
@@ -128,9 +130,9 @@ it('supports the single-installation profile through the same panel adapter', fu
         Selection::single(new IsolationIdentity('acct', 'A')),
         new PanelUser,
         RuntimeRig::purpose(),
-        static fn (ContextState $context): ?string => $context->context?->mode,
+        static fn (ContextState $context): ?IsolationMode => $context->context?->mode,
     );
-    expect($result)->toBe('single');
+    expect($result)->toBe(IsolationMode::Single);
 });
 
 it('refuses context changes made by a host scope resolver or admission gate', function (string $stage): void {
@@ -163,7 +165,7 @@ it('refuses context changes made by a host scope resolver or admission gate', fu
             }
         }
     });
-    expect($host->rig->runtime->current()->kind)->toBe('missing');
+    expect($host->rig->runtime->current()->kind)->toBe(ContextKind::Missing);
 })->with(['projection', 'admission']);
 
 it('admits in an existing request frame and refuses an admission that changes its target', function (): void {

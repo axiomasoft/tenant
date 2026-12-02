@@ -6,6 +6,7 @@ use Tenant\Contracts\Runtime\PhaseContext;
 use Tenant\Data\Context\ContextState;
 use Tenant\Data\Runtime\FrameToken;
 use Tenant\Data\Runtime\RuntimeObservation;
+use Tenant\Enums\ContextKind;
 use Tenant\Exceptions\Runtime\ConcurrentEntry;
 use Tenant\Exceptions\Runtime\StaleHandle;
 use TenantTests\Check;
@@ -65,7 +66,7 @@ it('refuses phase capabilities from another fiber during activation', function (
     $rig->tenant->restore($a);
 
     expect($checked)->toBe(4)
-        ->and($rig->tenant->current()->kind)->toBe('missing');
+        ->and($rig->tenant->current()->kind)->toBe(ContextKind::Missing);
 })->with([false, true]);
 
 it('refuses cloning an open phase capability to extend its lifetime', function (bool $decorated): void {
@@ -78,5 +79,5 @@ it('refuses cloning an open phase capability to extend its lifetime', function (
     $a = $rig->enter('A');
     $rig->tenant->restore($a);
 
-    expect($rig->tenant->current()->kind)->toBe('missing');
+    expect($rig->tenant->current()->kind)->toBe(ContextKind::Missing);
 })->with([false, true]);

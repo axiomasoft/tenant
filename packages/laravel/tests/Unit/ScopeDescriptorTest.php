@@ -12,6 +12,7 @@ use Tenant\Data\Context\IsolationIdentity;
 use Tenant\Data\Context\ProfileRef;
 use Tenant\Data\Context\ResolvedIsolation;
 use Tenant\Data\Verification\BindingExpectation;
+use Tenant\Enums\IsolationMode;
 use Tenant\Exceptions\Context\ScopeRequired;
 use Tenant\Exceptions\Context\UnsupportedProfile;
 use Tenant\Exceptions\TenantFailure;
@@ -24,7 +25,7 @@ use Tenant\Laravel\Internal\Facilities\ResourceScopeAccess;
 function scopeDescriptorResolution(string $profile, array $facets): ResolvedIsolation
 {
     return new ResolvedIsolation(ContextState::active(new IsolationContext(
-        $profile === 'single' ? 'single' : 'tenant',
+        $profile === 'single' ? IsolationMode::Single : IsolationMode::Tenant,
         new IsolationIdentity('host', 'tenant-a'),
         new ProfileRef($profile, 1),
         new BindingExpectation('resource:a', 'incarnation:1', 'route:1'),

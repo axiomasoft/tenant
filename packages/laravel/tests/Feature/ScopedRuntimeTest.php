@@ -19,6 +19,8 @@ use Tenant\Data\Context\Purpose;
 use Tenant\Data\Context\ResolvedIsolation;
 use Tenant\Data\Context\Selection;
 use Tenant\Data\Verification\BindingExpectation;
+use Tenant\Enums\ContextKind;
+use Tenant\Enums\IsolationMode;
 use Tenant\Exceptions\Context\ContextDenied;
 use Tenant\Exceptions\Context\ScopeRequired;
 use Tenant\Exceptions\Runtime\StaleHandle;
@@ -59,7 +61,7 @@ it('boots scoped Laravel without a verifier, a central database, or a PostgreSQL
 it('keeps managed facilities unavailable in missing and central contexts', function (): void {
     $runtime = $this->app->make(TenantRuntime::class);
     $deny = function () use ($runtime): void {
-        $guardFailure = $runtime->current()->kind === 'central' ? ContextDenied::class : ScopeRequired::class;
+        $guardFailure = $runtime->current()->kind === ContextKind::Central ? ContextDenied::class : ScopeRequired::class;
         expect(fn () => $this->app->make(CacheManager::class)->store('tenant')->get('key'))->toThrow($guardFailure)
             ->and(fn () => $this->app->make('tenant.storage'))->toThrow($guardFailure)
             ->and(fn () => $this->app->make(SessionManager::class)->driver()->getHandler()->read(str_repeat('a', 40)))->toThrow($guardFailure);
@@ -67,7 +69,7 @@ it('keeps managed facilities unavailable in missing and central contexts', funct
 
     $deny();
     $runtime->run($this->selection('central'), new Purpose('test:central'), $deny);
-    expect($runtime->current()->kind)->toBe('missing');
+    expect($runtime->current()->kind)->toBe(ContextKind::Missing);
 });
 
 it('isolates cache, real file sessions and storage across nested scoped frames and invalidates retained handles', function (): void {
@@ -120,7 +122,7 @@ it('isolates cache, real file sessions and storage across nested scoped frames a
         return [$cache->store('tenant'), $this->app->make('tenant.storage')->disk(), $session->getHandler()];
     });
 
-    expect($runtime->current()->kind)->toBe('missing')
+    expect($runtime->current()->kind)->toBe(ContextKind::Missing)
         ->and($config->get('database'))->toBe($databaseBefore)
         ->and($session->get('owner'))->toBeNull()
         ->and(file_get_contents($this->resourceRoot('a', 'durable').'/owner.txt'))->toBe('a')
@@ -136,7 +138,7 @@ it('isolates cache, real file sessions and storage across nested scoped frames a
 it('preserves single mode while resolving route-free storage and session namespaces', function (): void {
     $runtime = $this->app->make(TenantRuntime::class);
     $runtime->run($this->selection('local', 'single'), new Purpose('test:single'), function () use ($runtime): void {
-        expect($runtime->current()->context->mode)->toBe('single')
+        expect($runtime->current()->context->mode)->toBe(IsolationMode::Single)
             ->and($runtime->current()->context->profile->id)->toBe('single');
         $this->app->make(CacheManager::class)->store('tenant')->put('key', 'single', 60);
         $disk = $this->app->make('tenant.storage')->disk();
@@ -146,7 +148,7 @@ it('preserves single mode while resolving route-free storage and session namespa
             ->and($this->app->make(CacheManager::class)->store('tenant')->get('key'))->toBe('single')
             ->and($this->app->make(Repository::class)->get('session.files'))->toBe($this->resourceRoot('local', 'session'));
     });
-    expect($runtime->current()->kind)->toBe('missing');
+    expect($runtime->current()->kind)->toBe(ContextKind::Missing);
 });
 
 it('refuses a descriptor re-resolved for a different active context', function (string $difference): void {
@@ -163,7 +165,7 @@ it('refuses a descriptor re-resolved for a different active context', function (
                 $current = $resolved->context->context;
 
                 return new ResolvedIsolation(ContextState::active(new IsolationContext(
-                    $this->difference === 'mode' ? 'single' : $current->mode,
+                    $this->difference === 'mode' ? IsolationMode::Single : $current->mode,
                     $this->difference === 'identity' ? new IsolationIdentity('test', 'b') : $current->identity,
                     $this->difference === 'profile' ? new ProfileRef('laravel-scoped', 2) : $current->profile,
                     $this->difference === 'binding' ? new BindingExpectation('a-resource', '1', '01') : $current->binding,
