@@ -1,8 +1,9 @@
-## Summary
+## What and why
 
 ## Checks
 
-- [ ] SQLite suite (`composer test` or `composer test:parallel`)
-- [ ] PostgreSQL changes also ran `composer test:pg` against a disposable `_test` database
-- [ ] Public API or error-code changes regenerated the contract manifests
-- [ ] No Dependabot configuration and no AI agent pack (`.claude`, `.codex`, `.gemini`, `AGENTS.md`)
+- [ ] `composer test` (and `composer test:pg` for PostgreSQL changes, against a disposable `_test` database)
+- [ ] `composer analyse`, `composer lint:check`, `composer refactor:check`
+- [ ] Public API or error codes changed: snapshots regenerated (`packman php-api --write`, `composer error-codes`)
+- [ ] Behaviour or configuration changed: documentation under `docs/` updated
+- [ ] No agent or local working files committed

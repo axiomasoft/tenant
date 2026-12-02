@@ -1,18 +1,21 @@
-# Tenant Core (`axiomasoft/tenant`)
+# Tenant core (`axiomasoft/tenant`)
 
-Portable, framework-agnostic isolation context, deterministic composition builder, and scoped execution runtime (`php-library`, PHP `^8.4`, `ext-intl`, `axiomasoft/packman`). Released under the MIT license.
+The framework-free core of Tenant: identities, selections, composition and the isolation runtime. It
+depends only on PHP 8.4+ (`intl`) and `axiomasoft/packman`.
 
-## Features
+- Value objects: `Selection`, `IsolationIdentity`, `ProfileRef`, `BindingExpectation`, `Purpose`,
+  `ContextReference`; enums `IsolationMode`, `ContextKind`, `ParticipantStage`.
+- `CompositionBuilder` compiles profiles, participants, services and replacements into a frozen
+  `CompiledComposition`.
+- `SafeTenantRuntime` (and the `Tenant` facade) runs code in LIFO frames, restores participants in reverse
+  order and poisons itself when a restore cannot be proven.
+- `TenantFailure` and `TenantErrorCode` give every failure a stable code, HTTP status and retry flag.
 
-- Immutable `Selection`, `IsolationIdentity`, `ProfileRef`, `BindingExpectation`, `ExtensionRef`, and `ContextReference` value objects.
-- LIFO frame-token runtime (`SafeTenantRuntime`) with per-frame participant state, reverse cleanup, and poison isolation.
-- Deterministic topological composition (`CompositionBuilder`) with exclusive slots, capability matching, and strict replacement validation.
-- Structured RFC 9457 error taxonomy (`TenantErrorCode`, `TenantFailure` implementing `DescribesError`) backed by `axiomasoft/packman`.
+```bash
+composer require axiomasoft/tenant
+```
 
-## Composition
+Start with the [quick start](https://github.com/axiomasoft/tenant/blob/main/docs/getting-started/quick-start.md), then read
+[selections and contexts](https://github.com/axiomasoft/tenant/blob/main/docs/concepts/contexts.md) and [runtime and frames](https://github.com/axiomasoft/tenant/blob/main/docs/concepts/runtime.md).
 
-The host implements `Contracts\Context\ContextResolver`, supplies immutable profile/capability declarations to `CompositionBuilder`, and constructs `Runtime\SafeTenantRuntime`. Use the `Tenant` instance facade or `Contracts\Runtime\TenantRuntime` for `run`, `enter`, `restore` and `current`. A callback runs only after activation; cleanup restores the previous frame on return or exception.
-
-The core has no Laravel, PostgreSQL or panel dependency. Physical facilities and product adapters participate through public SPI. Contexts are explicitly missing, central or active; missing never grants central access. Durable references preserve resource incarnation and route revision.
-
-Read the [host integration guide](../../docs/integration.md) before implementing a resolver, participant or runtime decorator. The [optional panel adapter](../panels/README.md) uses this same runtime without adding UI dependencies to the core.
+MIT licensed.

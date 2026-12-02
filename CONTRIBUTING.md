@@ -1,44 +1,56 @@
 # Contributing
 
-Tenant is a public monorepo. Installable packages are `packages/core` (`axiomasoft/tenant`), `packages/laravel`, `packages/postgres`, and `packages/panels`. The root Composer project is the development workspace.
+Tenant is a monorepo of four packages: `packages/core` (`axiomasoft/tenant`), `packages/laravel`,
+`packages/postgres` and `packages/panels`. The root Composer project is the development workspace.
+The developer documentation is in [docs/development](docs/development/index.md).
 
 ## Setup
 
-PHP 8.4 is required, with `intl`, `pdo_pgsql`, `posix`, and `sodium`. When the default `php` is older, run commands through `bin/php84`.
+PHP 8.4 to 8.6 with `intl`, `pdo_pgsql`, `posix` and `sodium`. Check out
+[Packman](https://github.com/axiomasoft/packman) at tag `v0.1.2` next to this repository
+(`../packman`); `composer.json` loads it through path repositories, as CI does.
 
 ```sh
-./bin/php84 --check
-./bin/php84 composer install
+composer install
+npm ci                     # only for the documentation site
 ```
 
-`composer.json` loads the sibling checkout `../packman` as path repositories pinned to the 0.1 line. CI clones `axiomasoft/packman` tag `v0.1.2` into that location and then runs `composer install` from `composer.lock`.
+`bin/with-php <version> <command>` runs a command with another installed PHP binary, for example
+`bin/with-php 8.4 composer test`; `bin/with-php 8.4 --check` only checks that it exists.
 
 ## Checks
 
 ```sh
-./bin/php84 composer test
-./bin/php84 composer test:parallel
-./bin/php84 composer test:pg
-./bin/php84 composer lint:check
-./bin/php84 composer analyse
-./bin/php84 composer refactor:check
-./bin/php84 composer gate
-./bin/php84 composer php-api
-./bin/php84 composer error-codes
-./bin/php84 composer config-schema
-./bin/php84 composer security:audit
-./bin/php84 composer boundaries
+composer test              # everything except the pg group
+composer test:pg           # PostgreSQL tests
+composer lint:check
+composer analyse
+composer refactor:check
+composer gate
+composer php-api
+composer error-codes
+composer boundaries
+composer security:audit
+npm run docs:build
 ```
 
-`test` and `test:parallel` skip the `pg` group. `test:pg` expects PostgreSQL on `127.0.0.1:54329`, database `tenant_test`, user `skm`, password `skm_dev`, and `PACKMAN_TEST_DESTRUCTIVE_OPT_IN=1`. Those values match `phpunit.xml` and the CI service. The database name must end in `_test`.
+`test:pg` expects a disposable PostgreSQL on `127.0.0.1:54329`, database `tenant_test`, user `skm`,
+password `skm_dev`, and `PACKMAN_TEST_DESTRUCTIVE_OPT_IN=1`, as set in `phpunit.xml` and the CI service.
+The database name must end in `_test`. See [Testing](docs/development/testing.md).
 
-## Public package rules
+## Rules
 
-- Keep `#[Api]`, `#[Spi]`, and `#[Internal]` surfaces accurate. Regenerate `resources/contracts/php-api.json` when a public or SPI type changes.
-- Do not import another package's `Internal` namespace or add a Laravel dependency to `packages/core`.
-- Dependency updates are reviewed by hand. This repository does not enable Dependabot. CI reports Composer advisories.
-- Do not commit `.claude/`, `.codex/`, `.gemini/`, `AGENTS.md`, `build/`, or `review/`. This package has no canonical `ai/` pack. `vendor/bin/packman ai:sync` would copy Packman's agent pack because `packman.json` is present; those files are gitignored.
+- Keep `#[Api]`, `#[Spi]` and `#[Internal]` accurate. After a public or SPI change run
+  `vendor/bin/packman php-api --write` and commit the snapshot.
+- Do not import another package's `Internal` namespace or add a framework dependency to `packages/core`.
+- Packages depend on each other with `self.version`.
+- Use Conventional Commits; say what changed and why. Mark breaking changes with `!`.
+- Larger redesigns start as an entry in [Proposals](docs/development/proposals.md); decisions that change
+  a contract get an ADR in `docs/adr`.
+- Dependency updates are reviewed by hand; Dependabot is not enabled and CI runs `composer audit`.
+- Do not commit agent or local working files (`.claude/`, `.codex/`, `.gemini/`, `AGENTS.md`, `build/`,
+  `review/`, `composer.local.*`); they are ignored.
 
 ## License
 
-The packages are MIT. See [LICENSE](LICENSE). Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
+MIT, see [LICENSE](LICENSE). Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).

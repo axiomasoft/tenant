@@ -2,61 +2,60 @@
 
 [![CI](https://github.com/axiomasoft/tenant/actions/workflows/ci.yml/badge.svg)](https://github.com/axiomasoft/tenant/actions/workflows/ci.yml)
 
-Tenant provides one isolation runtime shared by application packages. A host selects a logical tenant; the runtime verifies the binding required by the selected profile, activates facilities, runs application code, and restores the previous frame. Authorization, commercial policies and product identities remain with their owners.
+Tenant is one isolation runtime for PHP and Laravel applications that serve many tenants from the same
+process. The host selects a tenant; the runtime verifies the binding the profile requires, activates the
+tenant's facilities (database, cache, session, storage), runs your code and restores the previous context.
+Every failure denies, and a failed restore stops the worker instead of risking another tenant's data.
+
+```php
+$tenant->run(
+    Selection::tenant(new IsolationIdentity('org', 'acme'), new ProfileRef('laravel-scoped', 1)),
+    new Purpose('app:report'),
+    fn (ContextState $state) => Report::generate(),
+);
+```
 
 ## Packages
 
-| Package | Responsibility | Install when |
-| --- | --- | --- |
-| [`axiomasoft/tenant`](packages/core/README.md) | Portable identities, references, composition, runtime and errors | Every integration; PHP and Packman only |
-| [`axiomasoft/tenant-laravel`](packages/laravel/README.md) | Context for Eloquent consumers, cache/session/storage, HTTP and queues; optional guarded database switching | The host uses Laravel |
-| [`axiomasoft/tenant-postgres`](packages/postgres/README.md) | Physical PostgreSQL ownership, provisioning, binding verification and recovery | This package owns the physical resource lifecycle |
-| [`axiomasoft/tenant-panels`](packages/panels/README.md) | Optional Packman panel entry inside the same runtime | The host connects features through panels |
+| Package | Use it for |
+| --- | --- |
+| [`axiomasoft/tenant`](packages/core/README.md) | The framework-free core: identities, selections, composition, runtime and errors. Always installed. |
+| [`axiomasoft/tenant-laravel`](packages/laravel/README.md) | Laravel integration: profiles, guarded facilities, HTTP and queue boundaries. |
+| [`axiomasoft/tenant-postgres`](packages/postgres/README.md) | A PostgreSQL database per tenant: provisioning, pooling, verification, export, delete and recovery. |
+| [`axiomasoft/tenant-panels`](packages/panels/README.md) | Packman panel entry inside the same runtime. |
 
-Install `axiomasoft/tenant-postgres` when the host asks Tenant to clone PostgreSQL templates, allocate pooled databases, verify physical bindings or maintain lifecycle receipts and recovery archives. A host that owns its database connections can use `axiomasoft/tenant-laravel` with the `laravel-scoped` profile.
+Requirements: PHP 8.4 to 8.6 with `intl`; Laravel 12 or 13 for the adapters; PostgreSQL for
+`tenant-postgres` (CI runs PostgreSQL 19).
 
-The adapters depend on the core. They do not require each other. Panels do not require Filament, the Laravel adapter or the PostgreSQL owner. Installing the core does not install a framework or a database owner.
-
-The packages are released under the [MIT license](LICENSE). Report vulnerabilities privately; see [SECURITY.md](SECURITY.md). Contributor setup and the CI contract are in [CONTRIBUTING.md](CONTRIBUTING.md). The documentation map is [docs/README.md](docs/README.md).
-
-PHP 8.4–8.6 is declared by the packages. Laravel adapters declare Illuminate 12–13 support; the full qualification matrix is separate from the local development suite.
-
-## Integration contract
-
-Bind one `Tenant\Contracts\Runtime\TenantRuntime` per isolated execution environment. Laravel's provider constructs that runtime from a host `ContextResolver` and the compiled composition. The database isolation profile additionally requires a `BindingVerifier`. Other packages read the runtime or participate in its composition; they must not keep a second mutable current tenant.
-
-Choose `laravel-scoped` for host-owned Eloquent connections and consumer-owned data isolation. It does not require PostgreSQL, a physical binding verifier or a database provisioner. Choose `laravel-pg-database` when Tenant must switch and guard a PostgreSQL database per resource. The existing database profile remains the default for compatibility; select the scoped profile explicitly. See [Laravel profiles](docs/architecture/laravel-profiles.md).
-
-- `missing` refuses tenant operations. It is never an implicit central context.
-- `central` is an explicit selection for named control-plane facilities.
-- `active` carries a resolved tenant or single-installation identity, profile and resource binding metadata. Physical binding verification depends on the selected profile.
-- Logical tenant identity, authorization scope, product selection and physical resource are separate concepts. Host adapters map them explicitly, preserving namespaces and refusing unknown mappings.
-- Durable jobs capture a scalar `ContextReference` with incarnation and route revision. Workers revalidate it; they never redirect a stale job to the current tenant.
-- Facilities are compiled before use, with explicit capabilities, ordering and replacements. Cleanup follows the reverse activation journal, including partial failures.
-- A failed restoration poisons the runtime. HTTP and queue boundaries stop the worker; application code must not catch the error and resume tenant work.
-
-See the [integration guide](docs/integration.md) for extension points and the [versioned contracts](docs/architecture/contracts.md) for the full protocol.
-
-## Development checks
-
-The development workspace uses a sibling `../packman` checkout through Composer path repositories. Package consumers install the individual packages using their normal Composer repository.
-
-```sh
-./bin/with-php 8.6 --check
-./bin/with-php 8.6 composer install
-./bin/with-php 8.6 composer test
-./bin/with-php 8.6 composer test:parallel
-./bin/with-php 8.6 composer test:pg
-./bin/with-php 8.6 composer lint:check
-./bin/with-php 8.6 composer analyse
-./bin/with-php 8.6 composer refactor:check
-./bin/with-php 8.6 composer gate
-./bin/with-php 8.6 composer php-api
-./bin/with-php 8.6 composer error-codes
-./bin/with-php 8.6 composer security:audit
-./bin/with-php 8.6 composer boundaries
+```bash
+composer require axiomasoft/tenant-laravel
 ```
 
-`test` runs core, provider, installation, panel and self-contained Laravel regressions. `test:parallel` runs that suite in parallel processes. `test:pg` uses the disposable `tenant_test` database configured in `phpunit.xml`; its guard requires an `_test` database and destructive-test opt-in. Do not point that connection at application data.
+## Documentation
 
-GitHub Actions runs the same static checks, the parallel SQLite suite and the PostgreSQL suite. It installs locked dependencies against Packman `v0.1.2`. It does not enable Dependabot.
+**Using Tenant**
+
+- [Introduction](docs/getting-started/introduction.md), [installation](docs/getting-started/installation.md)
+  and [quick start](docs/getting-started/quick-start.md)
+- Concepts: [selections and contexts](docs/concepts/contexts.md), [runtime and frames](docs/concepts/runtime.md),
+  [composition](docs/concepts/composition.md), [Laravel profiles](docs/concepts/profiles.md)
+- Guides: [Laravel](docs/guides/laravel.md), [HTTP](docs/guides/http.md), [queues](docs/guides/queues.md),
+  [panels](docs/guides/panels.md), [PostgreSQL](docs/guides/postgres.md), [participants](docs/guides/participants.md)
+- Reference: [configuration](docs/reference/configuration.md), [bindings](docs/reference/bindings.md),
+  [errors](docs/reference/errors.md), [wire format](docs/reference/wire-format.md),
+  [PostgreSQL catalog](docs/reference/postgres-catalog.md)
+- Advanced: [failure handling](docs/advanced/failure-handling.md), [recovery](docs/advanced/recovery.md),
+  [security](docs/advanced/security.md)
+
+**Developing Tenant**
+
+[Development overview](docs/development/index.md), [architecture](docs/development/architecture.md),
+[processes](docs/development/processes.md), [testing](docs/development/testing.md), [CI](docs/development/ci.md),
+[proposals](docs/development/proposals.md) and [ADRs](docs/adr). Contributor rules are in
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
+Build the documentation site locally with `npm ci && npm run docs:dev`.
+
+## License and security
+
+MIT, see [LICENSE](LICENSE). Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
