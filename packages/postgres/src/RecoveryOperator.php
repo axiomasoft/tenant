@@ -26,7 +26,6 @@ use Tenant\Postgres\Internal\Database\PostgresRoute;
 use Tenant\Postgres\Internal\Lifecycle\LifecycleJournal;
 use Tenant\Postgres\Internal\Recovery\AnchorHistory;
 use Tenant\Postgres\Internal\Recovery\PhysicalFence;
-use Throwable;
 
 /** Privileged operator control. Executes no pg_restore, CREATE, DROP, or automatic replay. */
 #[Api(since: '1.0')]
@@ -167,10 +166,7 @@ final readonly class RecoveryOperator
 
                 return $recovery;
             } finally {
-                try {
-                    SchemaSearchPath::reset($pdo);
-                } catch (Throwable) {
-                }
+                SchemaSearchPath::resetQuietly($pdo);
                 $pdo = null;
             }
         });

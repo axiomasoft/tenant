@@ -97,10 +97,7 @@ final readonly class PostgresBindingVerifier implements ManagementBindingVerifie
                 SchemaSearchPath::default()->apply($pdo);
                 PostgresBindingChecks::verifyPdo($pdo, $expected->resourceRef, $expected->incarnation, $recoveryGeneration);
             } finally {
-                try {
-                    SchemaSearchPath::reset($pdo);
-                } catch (Throwable) {
-                }
+                SchemaSearchPath::resetQuietly($pdo);
                 $pdo = null;
             }
 

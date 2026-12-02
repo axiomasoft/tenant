@@ -98,10 +98,7 @@ final readonly class ClusterTargets
         } catch (Throwable $failure) {
             throw new ClaimUnavailable([new RuntimeException('Target physical database marker could not be verified.', 0, $failure)]);
         } finally {
-            try {
-                SchemaSearchPath::reset($pdo);
-            } catch (Throwable) {
-            }
+            SchemaSearchPath::resetQuietly($pdo);
             $pdo = null;
         }
 
