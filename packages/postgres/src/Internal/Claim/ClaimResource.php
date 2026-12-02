@@ -9,7 +9,6 @@ use Illuminate\Database\ConnectionResolverInterface;
 use Illuminate\Database\QueryException;
 use Packman\Attributes\Internal;
 use stdClass;
-use Tenant\Exceptions\ResourceQuarantined;
 use Tenant\Postgres\Contracts\Provisioning\ProvisioningClaim;
 use Tenant\Postgres\Contracts\Provisioning\TemplateIntegrityVerifier;
 use Tenant\Postgres\Data\Provisioning\ClaimRequest;
@@ -18,6 +17,7 @@ use Tenant\Postgres\Data\Provisioning\QualifiedTemplate;
 use Tenant\Postgres\Exceptions\Claim\ClaimConflict;
 use Tenant\Postgres\Exceptions\Claim\ClaimUnavailable;
 use Tenant\Postgres\Exceptions\Claim\PoolExhausted;
+use Tenant\Postgres\Exceptions\ResourceQuarantined;
 use Tenant\Postgres\Internal\Database\DatabaseValue;
 use Tenant\Postgres\Internal\Database\TemplateIntegrityLock;
 

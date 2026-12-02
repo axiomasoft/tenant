@@ -2,181 +2,6 @@
     "schema": "php-api/1",
     "package": "axiomasoft/tenant-postgres",
     "symbols": {
-        "Tenant\\Exceptions\\ArchiveUnverified": {
-            "kind": "class",
-            "layer": "api",
-            "since": "1.0",
-            "final": true,
-            "readonly": false,
-            "abstract": false,
-            "extends": [
-                "Tenant\\Postgres\\Exceptions\\Claim\\ClaimUnavailable"
-            ],
-            "implements": [],
-            "uses": [],
-            "doc": [],
-            "methods": {},
-            "properties": {},
-            "constants": [
-                {
-                    "name": "Reason",
-                    "type": "string",
-                    "visibility": "protected",
-                    "final": false
-                }
-            ],
-            "enum_backing": null,
-            "enum_cases": []
-        },
-        "Tenant\\Exceptions\\IdempotencyConflict": {
-            "kind": "class",
-            "layer": "api",
-            "since": "1.0",
-            "final": true,
-            "readonly": false,
-            "abstract": false,
-            "extends": [
-                "Tenant\\Postgres\\Exceptions\\Claim\\ClaimConflict"
-            ],
-            "implements": [],
-            "uses": [],
-            "doc": [],
-            "methods": {},
-            "properties": {},
-            "constants": [],
-            "enum_backing": null,
-            "enum_cases": []
-        },
-        "Tenant\\Exceptions\\OperationUnknown": {
-            "kind": "class",
-            "layer": "api",
-            "since": "1.0",
-            "final": true,
-            "readonly": false,
-            "abstract": false,
-            "extends": [
-                "Tenant\\Postgres\\Exceptions\\Claim\\ClaimUnavailable"
-            ],
-            "implements": [],
-            "uses": [],
-            "doc": [],
-            "methods": {},
-            "properties": {},
-            "constants": [
-                {
-                    "name": "Reason",
-                    "type": "string",
-                    "visibility": "protected",
-                    "final": false
-                }
-            ],
-            "enum_backing": null,
-            "enum_cases": []
-        },
-        "Tenant\\Exceptions\\OriginalOperationMissing": {
-            "kind": "class",
-            "layer": "api",
-            "since": "1.0",
-            "final": true,
-            "readonly": false,
-            "abstract": false,
-            "extends": [
-                "Tenant\\Postgres\\Exceptions\\Claim\\ClaimUnavailable"
-            ],
-            "implements": [],
-            "uses": [],
-            "doc": [],
-            "methods": {},
-            "properties": {},
-            "constants": [
-                {
-                    "name": "Reason",
-                    "type": "string",
-                    "visibility": "protected",
-                    "final": false
-                }
-            ],
-            "enum_backing": null,
-            "enum_cases": []
-        },
-        "Tenant\\Exceptions\\RecoveryUnsupported": {
-            "kind": "class",
-            "layer": "api",
-            "since": "1.0",
-            "final": true,
-            "readonly": false,
-            "abstract": false,
-            "extends": [
-                "Tenant\\Postgres\\Exceptions\\Claim\\ClaimUnavailable"
-            ],
-            "implements": [],
-            "uses": [],
-            "doc": [],
-            "methods": {},
-            "properties": {},
-            "constants": [
-                {
-                    "name": "Reason",
-                    "type": "string",
-                    "visibility": "protected",
-                    "final": false
-                }
-            ],
-            "enum_backing": null,
-            "enum_cases": []
-        },
-        "Tenant\\Exceptions\\ResourceQuarantined": {
-            "kind": "class",
-            "layer": "api",
-            "since": "1.0",
-            "final": true,
-            "readonly": false,
-            "abstract": false,
-            "extends": [
-                "Tenant\\Postgres\\Exceptions\\Claim\\ClaimUnavailable"
-            ],
-            "implements": [],
-            "uses": [],
-            "doc": [],
-            "methods": {},
-            "properties": {},
-            "constants": [
-                {
-                    "name": "Reason",
-                    "type": "string",
-                    "visibility": "protected",
-                    "final": false
-                }
-            ],
-            "enum_backing": null,
-            "enum_cases": []
-        },
-        "Tenant\\Exceptions\\RetentionHistoryMissing": {
-            "kind": "class",
-            "layer": "api",
-            "since": "1.0",
-            "final": true,
-            "readonly": false,
-            "abstract": false,
-            "extends": [
-                "Tenant\\Postgres\\Exceptions\\Claim\\ClaimUnavailable"
-            ],
-            "implements": [],
-            "uses": [],
-            "doc": [],
-            "methods": {},
-            "properties": {},
-            "constants": [
-                {
-                    "name": "Reason",
-                    "type": "string",
-                    "visibility": "protected",
-                    "final": false
-                }
-            ],
-            "enum_backing": null,
-            "enum_cases": []
-        },
         "Tenant\\Postgres\\Admission": {
             "kind": "class",
             "layer": "api",
@@ -2089,6 +1914,32 @@
                 }
             ]
         },
+        "Tenant\\Postgres\\Exceptions\\ArchiveUnverified": {
+            "kind": "class",
+            "layer": "api",
+            "since": "1.0",
+            "final": true,
+            "readonly": false,
+            "abstract": false,
+            "extends": [
+                "Tenant\\Postgres\\Exceptions\\Claim\\ClaimUnavailable"
+            ],
+            "implements": [],
+            "uses": [],
+            "doc": [],
+            "methods": {},
+            "properties": {},
+            "constants": [
+                {
+                    "name": "Reason",
+                    "type": "string",
+                    "visibility": "protected",
+                    "final": false
+                }
+            ],
+            "enum_backing": null,
+            "enum_cases": []
+        },
         "Tenant\\Postgres\\Exceptions\\Claim\\ClaimConflict": {
             "kind": "class",
             "layer": "api",
@@ -2195,6 +2046,77 @@
             "enum_backing": null,
             "enum_cases": []
         },
+        "Tenant\\Postgres\\Exceptions\\IdempotencyConflict": {
+            "kind": "class",
+            "layer": "api",
+            "since": "1.0",
+            "final": true,
+            "readonly": false,
+            "abstract": false,
+            "extends": [
+                "Tenant\\Postgres\\Exceptions\\Claim\\ClaimConflict"
+            ],
+            "implements": [],
+            "uses": [],
+            "doc": [],
+            "methods": {},
+            "properties": {},
+            "constants": [],
+            "enum_backing": null,
+            "enum_cases": []
+        },
+        "Tenant\\Postgres\\Exceptions\\OperationUnknown": {
+            "kind": "class",
+            "layer": "api",
+            "since": "1.0",
+            "final": true,
+            "readonly": false,
+            "abstract": false,
+            "extends": [
+                "Tenant\\Postgres\\Exceptions\\Claim\\ClaimUnavailable"
+            ],
+            "implements": [],
+            "uses": [],
+            "doc": [],
+            "methods": {},
+            "properties": {},
+            "constants": [
+                {
+                    "name": "Reason",
+                    "type": "string",
+                    "visibility": "protected",
+                    "final": false
+                }
+            ],
+            "enum_backing": null,
+            "enum_cases": []
+        },
+        "Tenant\\Postgres\\Exceptions\\OriginalOperationMissing": {
+            "kind": "class",
+            "layer": "api",
+            "since": "1.0",
+            "final": true,
+            "readonly": false,
+            "abstract": false,
+            "extends": [
+                "Tenant\\Postgres\\Exceptions\\Claim\\ClaimUnavailable"
+            ],
+            "implements": [],
+            "uses": [],
+            "doc": [],
+            "methods": {},
+            "properties": {},
+            "constants": [
+                {
+                    "name": "Reason",
+                    "type": "string",
+                    "visibility": "protected",
+                    "final": false
+                }
+            ],
+            "enum_backing": null,
+            "enum_cases": []
+        },
         "Tenant\\Postgres\\Exceptions\\Provisioning\\TemplateIntegrityException": {
             "kind": "class",
             "layer": "api",
@@ -2211,6 +2133,84 @@
             "methods": {},
             "properties": {},
             "constants": [],
+            "enum_backing": null,
+            "enum_cases": []
+        },
+        "Tenant\\Postgres\\Exceptions\\RecoveryUnsupported": {
+            "kind": "class",
+            "layer": "api",
+            "since": "1.0",
+            "final": true,
+            "readonly": false,
+            "abstract": false,
+            "extends": [
+                "Tenant\\Postgres\\Exceptions\\Claim\\ClaimUnavailable"
+            ],
+            "implements": [],
+            "uses": [],
+            "doc": [],
+            "methods": {},
+            "properties": {},
+            "constants": [
+                {
+                    "name": "Reason",
+                    "type": "string",
+                    "visibility": "protected",
+                    "final": false
+                }
+            ],
+            "enum_backing": null,
+            "enum_cases": []
+        },
+        "Tenant\\Postgres\\Exceptions\\ResourceQuarantined": {
+            "kind": "class",
+            "layer": "api",
+            "since": "1.0",
+            "final": true,
+            "readonly": false,
+            "abstract": false,
+            "extends": [
+                "Tenant\\Postgres\\Exceptions\\Claim\\ClaimUnavailable"
+            ],
+            "implements": [],
+            "uses": [],
+            "doc": [],
+            "methods": {},
+            "properties": {},
+            "constants": [
+                {
+                    "name": "Reason",
+                    "type": "string",
+                    "visibility": "protected",
+                    "final": false
+                }
+            ],
+            "enum_backing": null,
+            "enum_cases": []
+        },
+        "Tenant\\Postgres\\Exceptions\\RetentionHistoryMissing": {
+            "kind": "class",
+            "layer": "api",
+            "since": "1.0",
+            "final": true,
+            "readonly": false,
+            "abstract": false,
+            "extends": [
+                "Tenant\\Postgres\\Exceptions\\Claim\\ClaimUnavailable"
+            ],
+            "implements": [],
+            "uses": [],
+            "doc": [],
+            "methods": {},
+            "properties": {},
+            "constants": [
+                {
+                    "name": "Reason",
+                    "type": "string",
+                    "visibility": "protected",
+                    "final": false
+                }
+            ],
             "enum_backing": null,
             "enum_cases": []
         },

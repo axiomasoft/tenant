@@ -6,9 +6,9 @@ namespace Tenant\Postgres\Internal\Recovery;
 
 use Illuminate\Database\Connection;
 use Packman\Attributes\Internal;
-use Tenant\Exceptions\ResourceQuarantined;
-use Tenant\Exceptions\RetentionHistoryMissing;
 use Tenant\Postgres\Contracts\Lifecycle\RecoveryAnchor;
+use Tenant\Postgres\Exceptions\ResourceQuarantined;
+use Tenant\Postgres\Exceptions\RetentionHistoryMissing;
 use Tenant\Postgres\Internal\Database\DbRow;
 
 #[Internal]

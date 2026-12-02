@@ -76,5 +76,5 @@ Namespaces: `ScopeRequired`, `ContextDenied`, `ContextUnavailable`, `ContextSwit
 `ClaimUnavailable`, `PoolExhausted` and `ClaimConflict` are in `Tenant\Postgres\Exceptions\Claim`. The
 PostgreSQL owner's lifecycle errors (`IdempotencyConflict`, `OperationUnknown`, `RecoveryUnsupported`,
 `ResourceQuarantined`, `ArchiveUnverified`, `RetentionHistoryMissing`, `OriginalOperationMissing`) are in
-`Tenant\Exceptions` and ship with `axiomasoft/tenant-postgres`. Codes without a dedicated class are thrown
+`Tenant\Postgres\Exceptions` and ship with `axiomasoft/tenant-postgres`. Codes without a dedicated class are thrown
 as `TenantFailure` with that reason.

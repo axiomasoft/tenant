@@ -2,12 +2,12 @@
 
 declare(strict_types=1);
 
-namespace Tenant\Exceptions;
+namespace Tenant\Postgres\Exceptions;
 
 use Packman\Attributes\Api;
 use Tenant\Postgres\Exceptions\Claim\ClaimUnavailable;
 
-/** Frozen optional owner error, shipped only by axiomasoft/tenant-postgres. */
+/** Error of the PostgreSQL owner; the reason maps to TenantErrorCode. */
 #[Api(since: '1.0')]
 final class OriginalOperationMissing extends ClaimUnavailable
 {

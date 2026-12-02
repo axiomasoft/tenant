@@ -7,8 +7,8 @@ namespace Tenant\Postgres\Internal\Recovery;
 use Closure;
 use Illuminate\Database\Connection;
 use Packman\Attributes\Internal;
-use Tenant\Exceptions\OperationUnknown;
-use Tenant\Exceptions\ResourceQuarantined;
+use Tenant\Postgres\Exceptions\OperationUnknown;
+use Tenant\Postgres\Exceptions\ResourceQuarantined;
 use Tenant\Postgres\Internal\Database\DbRow;
 use Throwable;
 

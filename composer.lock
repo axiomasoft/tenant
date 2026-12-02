@@ -278,7 +278,7 @@
             "dist": {
                 "type": "path",
                 "url": "packages/postgres",
-                "reference": "16e56b9c236d764e6cd09ab7018691f1dcf47495"
+                "reference": "1ac4ef372b5aea207076805a500e7aa8f03b72ba"
             },
             "require": {
                 "axiomasoft/packman": "^0.1.2",
@@ -317,8 +317,7 @@
             },
             "autoload": {
                 "psr-4": {
-                    "Tenant\\Postgres\\": "src/",
-                    "Tenant\\Exceptions\\": "src/Exceptions/Public/"
+                    "Tenant\\Postgres\\": "src/"
                 }
             },
             "license": [

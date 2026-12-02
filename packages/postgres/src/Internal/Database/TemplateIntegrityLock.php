@@ -6,7 +6,7 @@ namespace Tenant\Postgres\Internal\Database;
 
 use Illuminate\Database\Connection;
 use Packman\Attributes\Internal;
-use Tenant\Exceptions\ResourceQuarantined;
+use Tenant\Postgres\Exceptions\ResourceQuarantined;
 use Tenant\Postgres\Internal\Recovery\PhysicalFence;
 
 /** @internal */
