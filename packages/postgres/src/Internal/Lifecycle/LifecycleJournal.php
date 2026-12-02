@@ -31,6 +31,7 @@ use Tenant\Postgres\Internal\Claim\CanonicalIntent;
 use Tenant\Postgres\Internal\Claim\OperationKeys;
 use Tenant\Postgres\Internal\Database\DbRow;
 use Tenant\Postgres\Internal\Database\PostgresIdentifier;
+use Tenant\Postgres\Internal\Database\ResourceStatus;
 use Tenant\Postgres\Internal\Recovery\PhysicalFence;
 use Tenant\Postgres\OperationKey;
 use Tenant\Postgres\OperationReceipt;
@@ -234,7 +235,7 @@ final readonly class LifecycleJournal
             if ($resourceIncarnation !== $intent->incarnation) {
                 throw new StaleIncarnation;
             }
-            if (! in_array(DbRow::str($resource, 'status'), ['ready', 'active', 'exported', 'exporting'], true) || DbRow::str($resource, 'recovery_generation') !== $generation) {
+            if (ResourceStatus::ofRow($resource)?->admitsLifecycle() !== true || DbRow::str($resource, 'recovery_generation') !== $generation) {
                 throw new ResourceQuarantined;
             }
             ($this->verifyBinding)($resource);

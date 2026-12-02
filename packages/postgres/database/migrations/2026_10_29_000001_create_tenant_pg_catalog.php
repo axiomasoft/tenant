@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Packman\Schema\Laravel\PackmanMigration;
 
@@ -45,6 +46,10 @@ return new class extends PackmanMigration
             $table->boolean('capacity_released')->default(false);
             $table->unique('signup_key', 'tenant_pg_resources_signup_key_uq');
         });
+
+        // Mirrors Internal\Database\ResourceStatus; product states never live in this column.
+        DB::statement("ALTER TABLE tenant_pg_resources
+            ADD CONSTRAINT tenant_pg_resources_status_check CHECK (status IN ('provisioning', 'pending', 'ready', 'exporting', 'exported', 'deleting', 'deleted', 'quarantined', 'recovering'))");
     }
 
     public function down(): void

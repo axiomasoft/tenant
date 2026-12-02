@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Tenant\Postgres\Enums\ObservedEffect;
 use Tenant\Postgres\Enums\OperationStatus;
+use Tenant\Postgres\Internal\Database\ResourceStatus;
 use Tenant\Postgres\PostgresSchema;
 
 it('keeps the operation CHECK constraints in step with the receipt enums', function (string $table): void {
@@ -17,3 +18,26 @@ it('keeps the operation CHECK constraints in step with the receipt enums', funct
         ->toContain("ADD CONSTRAINT {$table}_status_check CHECK (status IN (".$quoted(OperationStatus::cases()).'))')
         ->toContain("ADD CONSTRAINT {$table}_observed_effect_check CHECK (observed_effect IN (".$quoted(ObservedEffect::cases()).'))');
 })->with(['tenant_pg_operations', 'tenant_pg_provision_attempts', 'tenant_pg_lifecycle_operations']);
+
+it('keeps the resource status CHECK constraint in step with ResourceStatus', function (): void {
+    $source = (string) file_get_contents(PostgresSchema::migrationPath().'/2026_10_29_000001_create_tenant_pg_catalog.php');
+    $values = implode(', ', array_map(static fn (ResourceStatus $case): string => "'".$case->value."'", ResourceStatus::cases()));
+
+    expect($source)->toContain("ADD CONSTRAINT tenant_pg_resources_status_check CHECK (status IN ({$values}))");
+});
+
+it('constrains the outbox effect to the ObservedEffect vocabulary', function (): void {
+    $source = (string) file_get_contents(PostgresSchema::migrationPath().'/2026_10_29_000004_create_lifecycle_journal.php');
+    $values = implode(', ', array_map(static fn (ObservedEffect $case): string => "'".$case->value."'", ObservedEffect::cases()));
+
+    expect($source)->toContain("ADD CONSTRAINT tenant_pg_lifecycle_outbox_effect_check CHECK (effect IN ({$values}))");
+});
+
+it('admits ordinary bindings only for ready resources and lifecycle work only from settled states', function (): void {
+    $admitted = array_values(array_filter(ResourceStatus::cases(), static fn (ResourceStatus $s): bool => $s->admitsBinding()));
+    $lifecycle = array_values(array_filter(ResourceStatus::cases(), static fn (ResourceStatus $s): bool => $s->admitsLifecycle()));
+
+    expect($admitted)->toBe([ResourceStatus::Ready])
+        ->and($lifecycle)->toBe([ResourceStatus::Ready, ResourceStatus::Exporting, ResourceStatus::Exported])
+        ->and(ResourceStatus::ofRow((object) ['status' => 'active']))->toBeNull();
+});

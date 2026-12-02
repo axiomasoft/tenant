@@ -58,6 +58,9 @@ return new class extends PackmanMigration
             $table->string('effect', 32);
             $table->unsignedInteger('receipt_version');
         });
+
+        DB::statement("ALTER TABLE tenant_pg_lifecycle_outbox
+            ADD CONSTRAINT tenant_pg_lifecycle_outbox_effect_check CHECK (effect IN ('none', 'archived', 'dropped', 'quarantined', 'verified', 'verified_pool'))");
     }
 
     public function down(): void

@@ -21,6 +21,7 @@ use Tenant\Postgres\Data\Binding\ClusterRouteCatalog;
 use Tenant\Postgres\Data\Binding\PhysicalAccess;
 use Tenant\Postgres\Internal\Database\DbRow;
 use Tenant\Postgres\Internal\Database\PostgresRoute;
+use Tenant\Postgres\Internal\Database\ResourceStatus;
 use Tenant\Postgres\Internal\Recovery\AnchorHistory;
 use Tenant\Postgres\SchemaSearchPath;
 use Throwable;
@@ -56,7 +57,7 @@ final readonly class PostgresBindingVerifier implements ManagementBindingVerifie
                 throw new RuntimeException('Stale catalog binding.');
             }
             $recoveryGeneration = DbRow::str($row, 'recovery_generation');
-            if (! $this->maintenance && ! in_array(DbRow::str($row, 'status'), ['ready', 'active'], true)) {
+            if (! $this->maintenance && ResourceStatus::ofRow($row)?->admitsBinding() !== true) {
                 throw new RuntimeException('Resource admission is closed.');
             }
             if ($this->anchor !== null && AnchorHistory::assertCurrent($this->catalog, $this->anchor) !== $recoveryGeneration) {
