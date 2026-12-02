@@ -30,6 +30,7 @@ use Tenant\Data\Runtime\RuntimeObservation;
 use Tenant\Data\Verification\BindingVerificationInput;
 use Tenant\Enums\ContextKind;
 use Tenant\Enums\IsolationMode;
+use Tenant\Enums\ObservationKind;
 use Tenant\Enums\ParticipantStage;
 use Tenant\Exceptions\Context\ContextDenied;
 use Tenant\Exceptions\Context\ContextRestoreFailed;
@@ -196,13 +197,13 @@ final class SafeTenantRuntime implements TenantRuntime
             $phase->close();
             $this->frames[] = $frame;
             $this->publish($resolved->context);
-            $this->observe('entered', 'success', $frame, $resolved->context);
+            $this->observe(ObservationKind::Entered, $frame, $resolved->context);
 
             return $frame->token;
         } catch (Throwable $failure) {
             // Candidate capabilities must not survive into compensation or observations.
             $phase?->close();
-            $this->observe('activation_failed', 'failure', $frame, null, $failure);
+            $this->observe(ObservationKind::ActivationFailed, $frame, null, $failure);
             if ($frame !== null && $frame->started !== []) {
                 $this->cleanup($frame, $failure, false);
             }
@@ -393,15 +394,15 @@ final class SafeTenantRuntime implements TenantRuntime
             $fatal = new ContextRestoreFailed($failures);
             $this->fatal = $fatal;
             $this->generation++;
-            $this->observe('restore_failed', 'failure', $frame, null, $fatal);
-            $this->observe('poisoned', 'poisoned', $frame, null, $fatal);
+            $this->observe(ObservationKind::RestoreFailed, $frame, null, $fatal);
+            $this->observe(ObservationKind::Poisoned, $frame, null, $fatal);
             throw $fatal;
         }
         if ($pop) {
             array_pop($this->frames);
         }
         $this->publish($resolved->context ?? $frame->previous);
-        $this->observe('restored', 'success', $frame, $this->published);
+        $this->observe(ObservationKind::Restored, $frame, $this->published);
     }
 
     /** @param Closure(ContextState): mixed $callback */
@@ -417,7 +418,7 @@ final class SafeTenantRuntime implements TenantRuntime
             $original = $failure;
             $this->transition = true;
             try {
-                $this->observe('callback_failed', 'failure', $frame, $frame->resolved->context, $failure);
+                $this->observe(ObservationKind::CallbackFailed, $frame, $frame->resolved->context, $failure);
             } finally {
                 $this->transition = false;
             }
@@ -438,7 +439,7 @@ final class SafeTenantRuntime implements TenantRuntime
                 $this->generation++;
                 $this->transition = true;
                 try {
-                    $this->observe('poisoned', 'poisoned', $frame, null, $this->fatal);
+                    $this->observe(ObservationKind::Poisoned, $frame, null, $this->fatal);
                 } finally {
                     $this->transition = false;
                 }
@@ -464,11 +465,11 @@ final class SafeTenantRuntime implements TenantRuntime
         $this->generation++;
     }
 
-    private function observe(string $kind, string $outcome, ?Frame $frame, ?ContextState $subject, ?Throwable $failure = null): void
+    private function observe(ObservationKind $kind, ?Frame $frame, ?ContextState $subject, ?Throwable $failure = null): void
     {
         $reason = $failure instanceof TenantFailure ? $failure->reason() : ($failure === null ? null : 'switch_failed');
         $causes = $failure instanceof TenantFailure ? array_map(static fn (Throwable $e): string => $e instanceof TenantFailure ? $e->reason() : 'switch_failed', $failure->causes()) : [];
-        $observation = new RuntimeObservation(1, $kind, $outcome, $frame->correlation ?? bin2hex(random_bytes(16)), $subject, $reason, $causes);
+        $observation = new RuntimeObservation(1, $kind, $frame->correlation ?? bin2hex(random_bytes(16)), $subject, $reason, $causes);
         foreach ($this->observers as $id => $observer) {
             try {
                 $observer->observe($observation);

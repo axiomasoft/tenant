@@ -112,7 +112,7 @@ final class RuntimeRig
 
             public function observe(RuntimeObservation $o): void
             {
-                $this->rig->trace[] = 'O1:'.$o->kind;
+                $this->rig->trace[] = 'O1:'.$o->kind->value;
                 if ($this->rig->reenterObserver) {
                     foreach ([$this->rig->tenant->current(...), fn (): FrameToken => $this->rig->tenant->enter(RuntimeRig::selection('A'), RuntimeRig::purpose()), fn () => $this->rig->tenant->restore(new FrameToken)] as $call) {
                         try {
@@ -134,7 +134,7 @@ final class RuntimeRig
 
             public function observe(RuntimeObservation $o): void
             {
-                $this->rig->trace[] = 'O2:'.$o->kind.':'.($o->subject?->context?->identity->id ?? $o->subject?->kind->value ?? 'null');
+                $this->rig->trace[] = 'O2:'.$o->kind->value.':'.($o->subject?->context?->identity->id ?? $o->subject?->kind->value ?? 'null');
                 $this->rig->observations[] = $o;
                 if ($this->rig->onObserve !== null) {
                     try {

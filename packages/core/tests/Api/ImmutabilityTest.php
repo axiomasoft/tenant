@@ -16,6 +16,7 @@ use Tenant\Data\Context\Selection;
 use Tenant\Data\Runtime\RuntimeObservation;
 use Tenant\Data\Verification\BindingExpectation;
 use Tenant\Enums\IsolationMode;
+use Tenant\Enums\ObservationKind;
 use TenantTests\RuntimeRig;
 
 require_once __DIR__.'/../Support/RuntimeRig.php';
@@ -118,7 +119,7 @@ it('keeps facet registrations and observation causes stable', function (): void 
     $original = $facet;
     $bindings = new FacetBindings(['acme:binding' => &$facet]);
     $cause = 'denied';
-    $observation = new RuntimeObservation(1, 'restore_failed', 'failure', 'frame', null, 'restore_failed', [&$cause]);
+    $observation = new RuntimeObservation(1, ObservationKind::RestoreFailed, 'frame', null, 'restore_failed', [&$cause]);
     $facet = new class implements FacetAccess {};
     $cause = 'unavailable';
 

@@ -32,6 +32,7 @@ use Tenant\Data\Verification\BindingVerificationInput;
 use Tenant\Data\Verification\VerifiedBinding;
 use Tenant\Enums\ContextKind;
 use Tenant\Enums\IsolationMode;
+use Tenant\Enums\ObservationKind;
 use Tenant\Enums\ParticipantStage;
 use Tenant\Exceptions\Context\ContextRestoreFailed;
 use Tenant\Exceptions\Context\SelectionLost;
@@ -505,7 +506,7 @@ final class Scenarios
         $restores = array_values(array_filter($r->trace, static fn ($s): bool => str_starts_with($s, 'restore:')));
         Check::same($restores, ['restore:h2:B', 'restore:h1:B', 'restore:db:B', 'restore:cache:B']);
         Check::same(array_values($r->cells), ['A', 'A', 'A', 'A']);
-        Check::same(count(array_filter($r->observations, fn ($o): bool => $o->kind === 'entered' && $o->subject?->context?->identity->id === 'B')), 0);
+        Check::same(count(array_filter($r->observations, fn ($o): bool => $o->kind === ObservationKind::Entered && $o->subject?->context?->identity->id === 'B')), 0);
         $r->tenant->restore($a);
     }
 
@@ -515,7 +516,7 @@ final class Scenarios
         $guard = $r->runtime->guard();
         $r->observerThrows = $r->diagnosticThrows = $r->reenterObserver = true;
         $r->onObserve = function (RuntimeObservation $o) use ($r): void {
-            if (in_array($o->kind, ['entered', 'restored'], true)) {
+            if (in_array($o->kind, [ObservationKind::Entered, ObservationKind::Restored], true)) {
                 // Publication and generation precede observation, current is deliberately protected.
                 Check::same(new ReflectionProperty($r->runtime, 'published')->getValue($r->runtime), $o->subject);
                 Check::truth(new ReflectionProperty($r->runtime, 'generation')->getValue($r->runtime) > 1, 'generation published');
@@ -524,7 +525,7 @@ final class Scenarios
         $e = new LogicException('original callback SECRET');
         Check::same(Check::failure(fn (): mixed => $r->tenant->run(RuntimeRig::selection('B'), RuntimeRig::purpose(), static fn (): never => throw $e)), $e);
         Check::reason(fn () => $guard->check(), 'stale_handle');
-        Check::same(array_column(array_slice($r->observations, 1), 'kind'), ['entered', 'callback_failed', 'restored']);
+        Check::same(array_map(static fn (RuntimeObservation $o): ObservationKind => $o->kind, array_slice($r->observations, 1)), [ObservationKind::Entered, ObservationKind::CallbackFailed, ObservationKind::Restored]);
         Check::same($r->observerFailures, []);
         Check::truth(count($r->reentryReasons) >= 9, 'all observation reentry exercised');
         Check::same(array_unique($r->reentryReasons), [0 => 'transition_in_progress']);

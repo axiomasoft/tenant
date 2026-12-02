@@ -7,6 +7,7 @@ use Tenant\Data\Context\ContextState;
 use Tenant\Data\Runtime\FrameToken;
 use Tenant\Data\Runtime\RuntimeObservation;
 use Tenant\Enums\ContextKind;
+use Tenant\Enums\ObservationKind;
 use Tenant\Exceptions\Runtime\ConcurrentEntry;
 use Tenant\Exceptions\Runtime\StaleHandle;
 use TenantTests\Check;
@@ -18,9 +19,9 @@ it('closes activation capabilities before notifying observers', function (bool $
     $rig = new RuntimeRig($decorated);
     $observed = [];
     $rig->onObserve = function (RuntimeObservation $observation) use ($rig, &$observed): void {
-        if (in_array($observation->kind, ['entered', 'activation_failed'], true)) {
+        if (in_array($observation->kind, [ObservationKind::Entered, ObservationKind::ActivationFailed], true)) {
             expect(fn (): ContextState => $rig->retainedPhase->candidate())->toThrow(StaleHandle::class);
-            $observed[] = $observation->kind;
+            $observed[] = $observation->kind->value;
         }
     };
     $a = $rig->enter('A');

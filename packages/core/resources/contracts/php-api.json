@@ -2338,16 +2338,7 @@
                         },
                         {
                             "name": "kind",
-                            "type": "string",
-                            "by_reference": false,
-                            "variadic": false,
-                            "optional": false,
-                            "default": null,
-                            "flags": 1
-                        },
-                        {
-                            "name": "outcome",
-                            "type": "string",
+                            "type": "Tenant\\Enums\\ObservationKind",
                             "by_reference": false,
                             "variadic": false,
                             "optional": false,
@@ -2399,6 +2390,16 @@
                 "causes": {
                     "flags": 1,
                     "type": "array",
+                    "readonly": true,
+                    "visibility": "public",
+                    "static": false,
+                    "default": null,
+                    "doc": [],
+                    "hooks": []
+                },
+                "outcome": {
+                    "flags": 1,
+                    "type": "Tenant\\Enums\\ObservationOutcome",
                     "readonly": true,
                     "visibility": "public",
                     "static": false,
@@ -2689,6 +2690,89 @@
                 {
                     "name": "Central",
                     "value": "'central'"
+                }
+            ]
+        },
+        "Tenant\\Enums\\ObservationKind": {
+            "kind": "enum",
+            "layer": "api",
+            "since": "1.0",
+            "final": true,
+            "readonly": false,
+            "abstract": false,
+            "extends": [],
+            "implements": [],
+            "uses": [],
+            "doc": [],
+            "methods": {
+                "outcome": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [],
+                    "return": "Tenant\\Enums\\ObservationOutcome",
+                    "doc": []
+                }
+            },
+            "properties": {},
+            "constants": [],
+            "enum_backing": "string",
+            "enum_cases": [
+                {
+                    "name": "Entered",
+                    "value": "'entered'"
+                },
+                {
+                    "name": "ActivationFailed",
+                    "value": "'activation_failed'"
+                },
+                {
+                    "name": "CallbackFailed",
+                    "value": "'callback_failed'"
+                },
+                {
+                    "name": "Restored",
+                    "value": "'restored'"
+                },
+                {
+                    "name": "RestoreFailed",
+                    "value": "'restore_failed'"
+                },
+                {
+                    "name": "Poisoned",
+                    "value": "'poisoned'"
+                }
+            ]
+        },
+        "Tenant\\Enums\\ObservationOutcome": {
+            "kind": "enum",
+            "layer": "api",
+            "since": "1.0",
+            "final": true,
+            "readonly": false,
+            "abstract": false,
+            "extends": [],
+            "implements": [],
+            "uses": [],
+            "doc": [],
+            "methods": {},
+            "properties": {},
+            "constants": [],
+            "enum_backing": "string",
+            "enum_cases": [
+                {
+                    "name": "Success",
+                    "value": "'success'"
+                },
+                {
+                    "name": "Failure",
+                    "value": "'failure'"
+                },
+                {
+                    "name": "Poisoned",
+                    "value": "'poisoned'"
                 }
             ]
         },
