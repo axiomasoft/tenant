@@ -15,6 +15,8 @@ use Tenant\Exceptions\Verification\StaleIncarnation;
 use Tenant\Postgres\Admission;
 use Tenant\Postgres\Contracts\Lifecycle\RecoveryAnchor;
 use Tenant\Postgres\Data\Provisioning\ClaimRequest;
+use Tenant\Postgres\Enums\ObservedEffect;
+use Tenant\Postgres\Enums\OperationStatus;
 use Tenant\Postgres\Exceptions\Claim\ClaimConflict;
 use Tenant\Postgres\Exceptions\Claim\ClaimUnavailable;
 use Tenant\Postgres\Internal\Database\DbRow;
@@ -178,9 +180,9 @@ final readonly class ClaimReceiptStore
             DbRow::str($r, 'resource_ref'),
             DbRow::str($r, 'incarnation'),
             DbRow::int($r, 'attempt_generation'),
-            DbRow::str($r, 'status'),
+            OperationStatus::from(DbRow::str($r, 'status')),
             DbRow::int($r, 'receipt_version'),
-            DbRow::str($r, 'observed_effect'),
+            ObservedEffect::from(DbRow::str($r, 'observed_effect')),
             DbRow::bool($r, 'cancel_requested'),
             new OperationKey(DbRow::str($r, 'key_namespace'), DbRow::str($r, 'operation_key')),
         );
@@ -194,9 +196,9 @@ final readonly class ClaimReceiptStore
             DbRow::str($row, 'resource_ref'),
             DbRow::str($row, 'incarnation'),
             DbRow::int($row, 'attempt_generation'),
-            DbRow::str($row, 'status'),
+            OperationStatus::from(DbRow::str($row, 'status')),
             DbRow::int($row, 'receipt_version'),
-            DbRow::str($row, 'observed_effect'),
+            ObservedEffect::from(DbRow::str($row, 'observed_effect')),
             false,
             new OperationKey(DbRow::str($row, 'key_namespace'), DbRow::str($row, 'operation_key')),
         );

@@ -14,6 +14,8 @@ use Tenant\Postgres\Admission;
 use Tenant\Postgres\Contracts\Lifecycle\RecoveryAnchor;
 use Tenant\Postgres\Data\Provisioning\ClaimRequest;
 use Tenant\Postgres\Data\Provisioning\ResourceSnapshot;
+use Tenant\Postgres\Enums\ObservedEffect;
+use Tenant\Postgres\Enums\OperationStatus;
 use Tenant\Postgres\Exceptions\Claim\ClaimConflict;
 use Tenant\Postgres\Exceptions\Claim\ClaimUnavailable;
 use Tenant\Postgres\Internal\Database\DbRow;
@@ -218,7 +220,7 @@ final readonly class ProvisionJournal
             $expectedAttemptGeneration = DbRow::int($r, 'attempt_generation');
             $this->connection->transaction(function () use ($id, $expectedAttemptGeneration): void {
                 $current = $this->connection->table('tenant_pg_provision_attempts')->where('id', $id)->lockForUpdate()->first();
-                if ($current === null || ! in_array(DbRow::str($current, 'status'), ['running', 'unknown'], true) || DbRow::int($current, 'attempt_generation') !== $expectedAttemptGeneration) {
+                if ($current === null || ! DbRow::operationStatus($current)->isInFlight() || DbRow::int($current, 'attempt_generation') !== $expectedAttemptGeneration) {
                     throw new ClaimUnavailable('Attempt changed during reconciliation.');
                 }
                 $this->assertResourceProvisioningEligible($current);
@@ -301,9 +303,9 @@ final readonly class ProvisionJournal
             DbRow::str($r, 'resource_ref'),
             DbRow::str($r, 'incarnation'),
             DbRow::int($r, 'attempt_generation'),
-            DbRow::str($r, 'status'),
+            OperationStatus::from(DbRow::str($r, 'status')),
             DbRow::int($r, 'receipt_version'),
-            DbRow::str($r, 'observed_effect'),
+            ObservedEffect::from(DbRow::str($r, 'observed_effect')),
             DbRow::bool($r, 'cancel_requested'),
             new OperationKey(DbRow::str($r, 'key_namespace'), DbRow::str($r, 'operation_key')),
         );

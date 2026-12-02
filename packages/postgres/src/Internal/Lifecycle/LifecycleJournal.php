@@ -21,6 +21,7 @@ use Tenant\Postgres\Contracts\Lifecycle\ArchiveStore;
 use Tenant\Postgres\Contracts\Lifecycle\RecoveryAnchor;
 use Tenant\Postgres\Data\Binding\ClusterRouteCatalog;
 use Tenant\Postgres\DeleteIntent;
+use Tenant\Postgres\Enums\OperationStatus;
 use Tenant\Postgres\Exceptions\Claim\ClaimConflict;
 use Tenant\Postgres\Exceptions\Claim\ClaimUnavailable;
 use Tenant\Postgres\ExportIntent;
@@ -66,7 +67,7 @@ final readonly class LifecycleJournal
         $admission->assertAllowed($kind, $intent->resourceRef);
         $this->configured();
         $receipt = $this->register($intent, $key, $admission, $kind);
-        if ($receipt->status !== 'accepted') {
+        if ($receipt->status !== OperationStatus::Accepted) {
             return $this->query($this->operations->reference($receipt), $admission);
         }
 
@@ -409,7 +410,7 @@ final readonly class LifecycleJournal
         return $this->connection->transaction(function () use ($r, $id, $expectedAttemptGeneration, $resourceRef, $incarnation, $manifest, $effect): OperationReceipt {
             $current = $this->operations->table()->where('id', $id)->lockForUpdate()->first();
             $resource = $this->operations->resource($r);
-            if ($current === null || ! in_array(DbRow::str($current, 'status'), ['running', 'unknown'], true) || DbRow::int($current, 'attempt_generation') !== $expectedAttemptGeneration) {
+            if ($current === null || ! DbRow::operationStatus($current)->isInFlight() || DbRow::int($current, 'attempt_generation') !== $expectedAttemptGeneration) {
                 throw new ClaimUnavailable('Attempt changed before publication.');
             }
             $cancel = DbRow::bool($current, 'cancel_requested');
@@ -447,7 +448,7 @@ final readonly class LifecycleJournal
         $incarnation = DbRow::str($r, 'incarnation');
         $this->connection->transaction(function () use ($id, $resourceRef, $incarnation): void {
             $current = $this->operations->table()->where('id', $id)->lockForUpdate()->first();
-            if ($current !== null && in_array(DbRow::str($current, 'status'), ['running', 'unknown'], true)) {
+            if ($current !== null && DbRow::operationStatus($current)->isInFlight()) {
                 $this->operations->table()->where('id', $id)->update(['status' => 'unknown', 'observed_effect' => 'quarantined', 'receipt_version' => DbRow::int($current, 'receipt_version') + 1]);
                 $this->connection->table('tenant_pg_resources')->where('resource_ref', $resourceRef)->where('incarnation', $incarnation)->update(['status' => 'quarantined']);
             }

@@ -84,7 +84,7 @@ final readonly class UnactivatedDrop
             if ($this->targets->database($databaseName, $clusterId) !== null) {
                 throw new ClaimUnavailable('Refusing compensation retry against a reused database name.');
             }
-            if ($existingOp !== null && in_array(DbRow::str($existingOp, 'status'), ['succeeded', 'cancelled'], true)) {
+            if ($existingOp !== null && DbRow::operationStatus($existingOp)->isSettled()) {
                 $recordedOid = DbRow::optStr($existingOp, 'database_oid');
                 if ($expectedDatabaseOid !== null && $recordedOid !== null && $recordedOid !== $expectedDatabaseOid) {
                     throw new ClaimUnavailable('Original database OID differs on compensation retry.');
@@ -100,7 +100,7 @@ final readonly class UnactivatedDrop
         $initialGeneration = DbRow::str($initialResource, 'recovery_generation');
         $resumableDelete = $initialStatus === 'deleting'
             && $existingOp !== null
-            && in_array(DbRow::str($existingOp, 'status'), ['running', 'unknown'], true);
+            && DbRow::operationStatus($existingOp)->isInFlight();
         if ($initialStatus !== 'provisioning' && ! $resumableDelete) {
             throw new ResourceQuarantined('Activated or non-provisioning database cannot be dropped via unactivated compensation.');
         }
@@ -198,7 +198,7 @@ final readonly class UnactivatedDrop
             if ($liveDb !== null) {
                 throw new ClaimUnavailable('Refusing compensation retry against a reused database name.');
             }
-            if ($existingOp !== null && in_array(DbRow::str($existingOp, 'status'), ['succeeded', 'cancelled'], true)) {
+            if ($existingOp !== null && DbRow::operationStatus($existingOp)->isSettled()) {
                 $recordedOid = DbRow::optStr($existingOp, 'database_oid');
                 if ($request->expectedOid !== null && $recordedOid !== null && $recordedOid !== $request->expectedOid) {
                     throw new ClaimUnavailable('Original database OID differs on compensation retry.');
@@ -260,7 +260,7 @@ final readonly class UnactivatedDrop
         $status = DbRow::str($resource, 'status');
         $resumable = $status === 'deleting'
             && $existingOp !== null
-            && in_array(DbRow::str($existingOp, 'status'), ['running', 'unknown'], true);
+            && DbRow::operationStatus($existingOp)->isInFlight();
         if ($status !== 'provisioning' && ! $resumable) {
             throw new ResourceQuarantined('Activated or non-provisioning database cannot be dropped via unactivated compensation.');
         }
@@ -469,7 +469,7 @@ final readonly class UnactivatedDrop
             $current = $this->operations->table()->where('id', $opId)->lockForUpdate()->first();
             if ($current === null
                 || DbRow::str($current, 'kind') !== 'drop_unactivated'
-                || ! in_array(DbRow::str($current, 'status'), ['running', 'unknown'], true)) {
+                || ! DbRow::operationStatus($current)->isInFlight()) {
                 throw new ClaimUnavailable('Unactivated drop attempt changed before publication.');
             }
 
@@ -557,7 +557,7 @@ final readonly class UnactivatedDrop
     {
         $this->connection->transaction(function () use ($opId): void {
             $current = $this->operations->table()->where('id', $opId)->lockForUpdate()->first();
-            if ($current !== null && in_array(DbRow::str($current, 'status'), ['running', 'unknown'], true)) {
+            if ($current !== null && DbRow::operationStatus($current)->isInFlight()) {
                 $this->operations->table()->where('id', $opId)->update([
                     'status' => 'unknown',
                     'observed_effect' => 'quarantined',

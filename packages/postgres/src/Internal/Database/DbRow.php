@@ -9,6 +9,7 @@ use LogicException;
 use Packman\Attributes\Internal;
 use RuntimeException;
 use Tenant\Postgres\ArchiveManifest;
+use Tenant\Postgres\Enums\OperationStatus;
 use Tenant\Postgres\ExportRef;
 use Tenant\Postgres\OperationRef;
 
@@ -28,6 +29,12 @@ final class DbRow
     public static function raw(object $row, string $field): mixed
     {
         return get_object_vars($row)[$field] ?? null;
+    }
+
+    /** The `status` column of an operation or provision-attempt row. */
+    public static function operationStatus(object $row): OperationStatus
+    {
+        return OperationStatus::from(self::str($row, 'status'));
     }
 
     public static function str(object $row, string $field): string

@@ -28,6 +28,8 @@ use Tenant\Postgres\Data\Binding\PhysicalAccess;
 use Tenant\Postgres\Data\Binding\SignedRouteDescriptor;
 use Tenant\Postgres\Data\Provisioning\ResourceSnapshot;
 use Tenant\Postgres\Data\Provisioning\TemplateTrust;
+use Tenant\Postgres\Enums\ObservedEffect;
+use Tenant\Postgres\Enums\OperationStatus;
 use Tenant\Postgres\Exceptions\Provisioning\TemplateIntegrityException;
 use Tenant\Postgres\Internal\Binding\PostgresBindingVerifier;
 use Tenant\Postgres\Internal\Database\SchemaCatalogueSerializer;
@@ -557,8 +559,8 @@ it('checks physical drop blockers and publishes anchorless compensation when abs
 
         $receipt = $journal->dropUnactivated('pg:res-row-1', 'inc-1', $claimKey, $admission);
         $ref = new OperationRef($claimKey->namespace, $receipt->operationId, $receipt->resourceRef, $receipt->incarnation);
-        expect($receipt->status)->toBe('cancelled')
-            ->and($receipt->observedEffect)->toBe('dropped')
+        expect($receipt->status)->toBe(OperationStatus::Cancelled)
+            ->and($receipt->observedEffect)->toBe(ObservedEffect::Dropped)
             ->and($journal->query($ref, $admission))->toEqual($receipt)
             ->and($journal->dropUnactivated('pg:res-row-1', 'inc-1', $claimKey, $admission))->toEqual($receipt)
             ->and($conn->table('tenant_pg_clusters')->value('database_count'))->toBe(0)

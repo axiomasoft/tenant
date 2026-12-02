@@ -12,6 +12,7 @@ use Tenant\Postgres\Admission;
 use Tenant\Postgres\Contracts\Lifecycle\RecoveryAnchor;
 use Tenant\Postgres\Data\Provisioning\ClaimRequest;
 use Tenant\Postgres\Data\Provisioning\ResourceSnapshot;
+use Tenant\Postgres\Enums\OperationStatus;
 use Tenant\Postgres\Exceptions\Claim\ClaimUnavailable;
 use Tenant\Postgres\Internal\Claim\OperationKeys;
 use Tenant\Postgres\Internal\Claim\ProvisionJournal;
@@ -94,10 +95,10 @@ final readonly class PendingPool
             return [$this->journal->register($intent, $key, $snapshot, $templateDb, $admission), $snapshot];
         });
         [$receipt, $snapshot] = $pair;
-        if ($receipt->status === 'accepted') {
+        if ($receipt->status === OperationStatus::Accepted) {
             $receipt = $this->journal->execute($receipt->operationId, $admission, fn (Closure $fence): TemplateClonePostgreSQLManager => ($this->clonerFactory)($fence, $snapshot));
         }
-        if ($receipt->status === 'succeeded' && ! $bindToKey) {
+        if ($receipt->status === OperationStatus::Succeeded && ! $bindToKey) {
             ($this->verifyBinding)($snapshot);
             $this->connection->table('tenant_pg_resources')->where('resource_ref', $snapshot->resourceRef)->where('incarnation', $snapshot->incarnation)->where('status', 'provisioning')->whereNull('signup_key')->update(['status' => 'pending']);
         }
