@@ -19,7 +19,7 @@ The adapters depend on the core. They do not require each other. Panels do not r
 
 The packages are released under the [MIT license](LICENSE). Report vulnerabilities privately; see [SECURITY.md](SECURITY.md). Contributor setup and the CI contract are in [CONTRIBUTING.md](CONTRIBUTING.md). The documentation map is [docs/README.md](docs/README.md).
 
-PHP 8.4–8.5 is declared by the packages. Laravel adapters declare Illuminate 12–13 support; the full qualification matrix is separate from the local development suite.
+PHP 8.4–8.6 is declared by the packages. Laravel adapters declare Illuminate 12–13 support; the full qualification matrix is separate from the local development suite.
 
 ## Integration contract
 
@@ -42,20 +42,20 @@ See the [integration guide](docs/integration.md) for extension points and the [v
 The development workspace uses a sibling `../packman` checkout through Composer path repositories. Package consumers install the individual packages using their normal Composer repository.
 
 ```sh
-./bin/php84 --check
-./bin/php84 composer install
-./bin/php84 composer test
-./bin/php84 composer test:parallel
-./bin/php84 composer test:pg
-./bin/php84 composer lint:check
-./bin/php84 composer analyse
-./bin/php84 composer refactor:check
-./bin/php84 composer gate
-./bin/php84 composer php-api
-./bin/php84 composer error-codes
-./bin/php84 composer config-schema
-./bin/php84 composer security:audit
-./bin/php84 composer boundaries
+./bin/with-php 8.6 --check
+./bin/with-php 8.6 composer install
+./bin/with-php 8.6 composer test
+./bin/with-php 8.6 composer test:parallel
+./bin/with-php 8.6 composer test:pg
+./bin/with-php 8.6 composer lint:check
+./bin/with-php 8.6 composer analyse
+./bin/with-php 8.6 composer refactor:check
+./bin/with-php 8.6 composer gate
+./bin/with-php 8.6 composer php-api
+./bin/with-php 8.6 composer error-codes
+./bin/with-php 8.6 composer config-schema
+./bin/with-php 8.6 composer security:audit
+./bin/with-php 8.6 composer boundaries
 ```
 
 `test` runs core, provider, installation, panel and self-contained Laravel regressions. `test:parallel` runs that suite in parallel processes. `test:pg` uses the disposable `tenant_test` database configured in `phpunit.xml`; its guard requires an `_test` database and destructive-test opt-in. Do not point that connection at application data.

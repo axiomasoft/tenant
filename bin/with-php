@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Runs a command with a specific PHP minor version as `php` on PATH, so
+# Composer scripts and `#!/usr/bin/env php` binaries use it even when the
+# host default differs.
+#
+# Usage: bin/with-php <8.4|8.5|8.6> --check
+#        bin/with-php <8.4|8.5|8.6> <command> [args...]
+# Override the binary with PHP_BIN=/path/to/php.
+set -euo pipefail
+
+usage() {
+    echo "usage: bin/with-php <version> --check | bin/with-php <version> <command> [args...]" >&2
+    exit 2
+}
+
+[[ $# -ge 2 ]] || usage
+version="$1"
+shift
+[[ "$version" =~ ^8\.[0-9]+$ ]] || usage
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+bin="${PHP_BIN:-$(command -v "php$version" || true)}"
+
+if [[ -z "$bin" || ! -x "$bin" ]]; then
+    echo "with-php: php$version binary not found (set PHP_BIN)" >&2
+    exit 1
+fi
+
+shim="$root/build/php$version/bin"
+mkdir -p "$shim"
+ln -sf "$bin" "$shim/php"
+export PATH="$shim:$PATH"
+
+if [[ "$1" == "--check" ]]; then
+    actual="$(php -r 'echo PHP_VERSION;')"
+    if [[ "$actual" != "$version".* ]]; then
+        echo "with-php: expected PHP $version.x, got $actual" >&2
+        exit 1
+    fi
+    required=(ctype curl dom fileinfo intl json mbstring openssl pcntl pdo_pgsql pdo_sqlite posix sodium sqlite3 tokenizer xml zip)
+    missing=()
+    for ext in "${required[@]}"; do
+        php -r "exit(extension_loaded('$ext') ? 0 : 1);" || missing+=("$ext")
+    done
+    if (( ${#missing[@]} )); then
+        echo "with-php: MISSING: ${missing[*]}" >&2
+        exit 1
+    fi
+    echo "with-php OK: $actual, extensions complete"
+    exit 0
+fi
+
+[[ "$1" != -* ]] || usage
+exec "$@"
