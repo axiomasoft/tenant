@@ -60,4 +60,4 @@ The development workspace uses a sibling `../packman` checkout through Composer 
 
 `test` runs core, provider, installation, panel and self-contained Laravel regressions. `test:parallel` runs that suite in parallel processes. `test:pg` uses the disposable `tenant_test` database configured in `phpunit.xml`; its guard requires an `_test` database and destructive-test opt-in. Do not point that connection at application data.
 
-GitHub Actions runs the same static checks, the parallel SQLite suite, the PostgreSQL suite, and the Python contract fixtures. It installs locked dependencies against Packman `v0.1.2`. It does not enable Dependabot and it does not run the qualification lab.
+GitHub Actions runs the same static checks, the parallel SQLite suite and the PostgreSQL suite. It installs locked dependencies against Packman `v0.1.2`. It does not enable Dependabot.

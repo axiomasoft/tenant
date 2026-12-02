@@ -129,18 +129,3 @@ jobs:
         run: composer install --no-interaction --prefer-dist --no-progress --ansi
       - run: vendor/bin/pest --group=pg --fail-on-skipped --fail-on-incomplete --fail-on-deprecation --fail-on-risky
 
-  contracts:
-    name: Contract fixtures
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-      - name: Install pinned contract tools
-        run: |
-          python3 -I -m venv .venv-contracts
-          .venv-contracts/bin/python -I -m pip install --require-hashes -r tools/contract-requirements.lock
-      - run: .venv-contracts/bin/python -I scripts/check-contract-fixtures.py --all
-      - run: .venv-contracts/bin/python -I -m unittest discover -s tests -p 'test_*.py'

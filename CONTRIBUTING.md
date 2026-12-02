@@ -32,15 +32,6 @@ PHP 8.4 is required, with `intl`, `pdo_pgsql`, `posix`, and `sodium`. When the d
 
 `test` and `test:parallel` skip the `pg` group. `test:pg` expects PostgreSQL on `127.0.0.1:54329`, database `tenant_test`, user `skm`, password `skm_dev`, and `PACKMAN_TEST_DESTRUCTIVE_OPT_IN=1`. Those values match `phpunit.xml` and the CI service. The database name must end in `_test`.
 
-Python contract checks use CPython 3.12:
-
-```sh
-python3 -I -m venv .venv-contracts
-.venv-contracts/bin/python -I -m pip install --require-hashes -r tools/contract-requirements.lock
-.venv-contracts/bin/python -I scripts/check-contract-fixtures.py --all
-.venv-contracts/bin/python -I -m unittest discover -s tests -p 'test_*.py'
-```
-
 ## Public package rules
 
 - Keep `#[Api]`, `#[Spi]`, and `#[Internal]` surfaces accurate. Regenerate `resources/contracts/php-api.json` when a public or SPI type changes.
