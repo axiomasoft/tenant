@@ -1,17 +1,31 @@
+# Dependencies and generated output
 /vendor/
+/packages/*/vendor/
 /build/
 /.phpunit.cache/
+/packages/*/.phpunit.cache/
+.phpunit.result.cache
+/composer.local.json
+/composer.local.lock
+
+# Local tool and agent working files
 /.claude/
 /.codex/
+/.cursor/
 /.gemini/
+/.grok/
+/.aider*
+/.idea/
+/.vscode/
 /AGENTS.md
+/CLAUDE.md
+/GEMINI.md
 /review/
-.phpunit.result.cache
-/packages/*/vendor/
-/packages/*/.phpunit.cache/
+/notes/
+
+# OS and runtime leftovers
 .DS_Store
 *.sqlite
 *.sqlite-journal
 *.log
 __pycache__/
-/.venv-contracts/
