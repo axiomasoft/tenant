@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Packman\Schema\Laravel\PackmanMigration;
 
@@ -44,6 +45,11 @@ return new class extends PackmanMigration
             $table->string('backend_start', 128)->nullable();
             $table->string('database_oid', 32)->nullable();
         });
+
+        // Receipts hydrate these columns into OperationStatus and ObservedEffect; reject other values at write time.
+        DB::statement("ALTER TABLE tenant_pg_lifecycle_operations
+            ADD CONSTRAINT tenant_pg_lifecycle_operations_status_check CHECK (status IN ('accepted', 'running', 'succeeded', 'cancelled', 'unknown')),
+            ADD CONSTRAINT tenant_pg_lifecycle_operations_observed_effect_check CHECK (observed_effect IN ('none', 'archived', 'dropped', 'quarantined', 'verified', 'verified_pool'))");
 
         Schema::create('tenant_pg_lifecycle_outbox', function (Blueprint $table): void {
             $this->uuidPrimary($table, 'operation_id');

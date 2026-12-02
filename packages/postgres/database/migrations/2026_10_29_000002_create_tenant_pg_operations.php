@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Packman\Schema\Laravel\PackmanMigration;
 
@@ -25,6 +26,11 @@ return new class extends PackmanMigration
             $table->unsignedInteger('receipt_version');
             $table->string('observed_effect', 32);
         });
+
+        // Receipts hydrate these columns into OperationStatus and ObservedEffect; reject other values at write time.
+        DB::statement("ALTER TABLE tenant_pg_operations
+            ADD CONSTRAINT tenant_pg_operations_status_check CHECK (status IN ('accepted', 'running', 'succeeded', 'cancelled', 'unknown')),
+            ADD CONSTRAINT tenant_pg_operations_observed_effect_check CHECK (observed_effect IN ('none', 'archived', 'dropped', 'quarantined', 'verified', 'verified_pool'))");
     }
 
     public function down(): void

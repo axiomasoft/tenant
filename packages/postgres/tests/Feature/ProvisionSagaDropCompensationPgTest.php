@@ -511,7 +511,7 @@ it('drops unactivated databases without an archive using PhysicalFence and WITH 
             'status' => 'unknown',
             'attempt_generation' => 1,
             'receipt_version' => 1,
-            'observed_effect' => 'pending_compensation',
+            'observed_effect' => 'none',
             'cancel_requested' => false,
             'database_oid' => $oid2,
         ]);
