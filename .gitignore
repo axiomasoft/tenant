@@ -7,6 +7,9 @@
 .phpunit.result.cache
 /composer.local.json
 /composer.local.lock
+/node_modules/
+/docs/.vitepress/dist/
+/docs/.vitepress/cache/
 
 # Local tool and agent working files
 /.claude/
