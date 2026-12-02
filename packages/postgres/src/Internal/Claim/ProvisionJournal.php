@@ -20,6 +20,7 @@ use Tenant\Postgres\Exceptions\OriginalOperationMissing;
 use Tenant\Postgres\Exceptions\ResourceQuarantined;
 use Tenant\Postgres\Internal\Database\DbRow;
 use Tenant\Postgres\Internal\Database\PostgresIdentifier;
+use Tenant\Postgres\Internal\Database\ResourceStatus;
 use Tenant\Postgres\Internal\Database\TemplateClonePostgreSQLManager;
 use Tenant\Postgres\Internal\Database\TemplateIntegrityVerifier;
 use Tenant\Postgres\Internal\Recovery\AnchorHistory;
@@ -69,7 +70,7 @@ final readonly class ProvisionJournal
 
                 return $this->receipt($r);
             }
-            $r = ['id' => (string) Str::uuid7(), 'key_hash' => $keyHash, 'key_namespace' => $key->namespace, 'operation_key' => $key->key, 'intent_digest' => $digest, 'host_intent_ref' => $intent->hostIntentRef, 'resource_ref' => $snapshot->resourceRef, 'incarnation' => $snapshot->incarnation, 'cluster_id' => $intent->clusterId, 'template_id' => $intent->templateId, 'template_version' => $intent->templateVersion, 'manifest_hash' => $intent->manifestHash, 'template_database' => $templateDatabase, 'database_name' => $snapshot->databaseName, 'status' => 'accepted', 'attempt_generation' => 0, 'receipt_version' => 1, 'observed_effect' => 'none', 'cancel_requested' => false];
+            $r = ['id' => (string) Str::uuid7(), 'key_hash' => $keyHash, 'key_namespace' => $key->namespace, 'operation_key' => $key->key, 'intent_digest' => $digest, 'host_intent_ref' => $intent->hostIntentRef, 'resource_ref' => $snapshot->resourceRef, 'incarnation' => $snapshot->incarnation, 'cluster_id' => $intent->clusterId, 'template_id' => $intent->templateId, 'template_version' => $intent->templateVersion, 'manifest_hash' => $intent->manifestHash, 'template_database' => $templateDatabase, 'database_name' => $snapshot->databaseName, 'status' => OperationStatus::Accepted->value, 'attempt_generation' => 0, 'receipt_version' => 1, 'observed_effect' => ObservedEffect::None->value, 'cancel_requested' => false];
             if ($this->anchor !== null) {
                 AnchorHistory::remember($this->connection, $this->anchor, 'tenant_pg_provision_attempts', $r);
             }
@@ -92,15 +93,15 @@ final readonly class ProvisionJournal
             $fence();
             $this->connection->transaction(function () use ($id): void {
                 $attempt = $this->connection->table('tenant_pg_provision_attempts')->where('id', $id)->lockForUpdate()->first();
-                if ($attempt === null || DbRow::str($attempt, 'status') !== 'accepted' || DbRow::bool($attempt, 'cancel_requested')) {
+                if ($attempt === null || DbRow::str($attempt, 'status') !== OperationStatus::Accepted->value || DbRow::bool($attempt, 'cancel_requested')) {
                     throw new ClaimUnavailable('Attempt already submitted; reconcile original operation.');
                 }
                 $this->assertResourceProvisioningEligible($attempt);
                 $updated = $this->connection->table('tenant_pg_provision_attempts')
                     ->where('id', $id)
-                    ->where('status', 'accepted')
+                    ->where('status', OperationStatus::Accepted->value)
                     ->where('cancel_requested', false)
-                    ->update(['status' => 'running', 'attempt_generation' => 1, 'receipt_version' => DbRow::int($attempt, 'receipt_version') + 1]);
+                    ->update(['status' => OperationStatus::Running->value, 'attempt_generation' => 1, 'receipt_version' => DbRow::int($attempt, 'receipt_version') + 1]);
                 if ($updated !== 1) {
                     throw new ClaimUnavailable('Attempt already submitted; reconcile original operation.');
                 }
@@ -116,17 +117,17 @@ final readonly class ProvisionJournal
                 $fence();
                 $this->connection->transaction(function () use ($id): void {
                     $current = $this->connection->table('tenant_pg_provision_attempts')->where('id', $id)->lockForUpdate()->first();
-                    if ($current === null || DbRow::str($current, 'status') !== 'running' || DbRow::int($current, 'attempt_generation') !== 1) {
+                    if ($current === null || DbRow::str($current, 'status') !== OperationStatus::Running->value || DbRow::int($current, 'attempt_generation') !== 1) {
                         throw new ClaimUnavailable('Attempt changed before publication.');
                     }
                     $this->assertResourceProvisioningEligible($current);
                     $cancel = DbRow::bool($current, 'cancel_requested');
-                    $this->connection->table('tenant_pg_provision_attempts')->where('id', $id)->update(['status' => $cancel ? 'cancelled' : 'succeeded', 'observed_effect' => $cancel ? 'quarantined' : 'verified', 'receipt_version' => DbRow::int($current, 'receipt_version') + 1]);
+                    $this->connection->table('tenant_pg_provision_attempts')->where('id', $id)->update(['status' => $cancel ? OperationStatus::Cancelled->value : OperationStatus::Succeeded->value, 'observed_effect' => $cancel ? ObservedEffect::Quarantined->value : ObservedEffect::Verified->value, 'receipt_version' => DbRow::int($current, 'receipt_version') + 1]);
                 });
             } catch (Throwable $failure) {
                 // If the connection disappeared, a running row itself means unknown.
                 try {
-                    $this->connection->table('tenant_pg_provision_attempts')->where('id', $id)->where('status', 'running')->where('attempt_generation', 1)->update(['status' => 'unknown', 'receipt_version' => 3]);
+                    $this->connection->table('tenant_pg_provision_attempts')->where('id', $id)->where('status', OperationStatus::Running->value)->where('attempt_generation', 1)->update(['status' => OperationStatus::Unknown->value, 'receipt_version' => 3]);
                 } catch (Throwable) {
                 }
                 throw $failure;
@@ -149,7 +150,7 @@ final readonly class ProvisionJournal
     {
         $row = $this->find($id);
         $admission->assertAllowed('query', DbRow::str($row, 'host_intent_ref'));
-        if (DbRow::str($row, 'status') === 'succeeded') {
+        if (DbRow::str($row, 'status') === OperationStatus::Succeeded->value) {
             $this->verifyTemplate($row);
             $this->integrity->verifyAccount($this->snapshot($row));
             ($this->verifyBinding)($this->snapshot($row));
@@ -170,16 +171,16 @@ final readonly class ProvisionJournal
                 throw new OriginalOperationMissing('Operation not found.');
             }
             $status = DbRow::str($row, 'status');
-            if ($status === 'cancelled' || DbRow::bool($row, 'cancel_requested')) {
+            if ($status === OperationStatus::Cancelled->value || DbRow::bool($row, 'cancel_requested')) {
                 return $this->receipt($row);
             }
-            if ($status === 'succeeded') {
+            if ($status === OperationStatus::Succeeded->value) {
                 throw new ClaimUnavailable('Completed operation cannot be cancelled.');
             }
-            if (! in_array($status, ['accepted', 'running', 'unknown'], true)) {
+            if (! in_array($status, [OperationStatus::Accepted->value, OperationStatus::Running->value, OperationStatus::Unknown->value], true)) {
                 throw new ClaimUnavailable('Operation cannot be cancelled.');
             }
-            $this->connection->table('tenant_pg_provision_attempts')->where('id', $id)->update(['status' => $status === 'accepted' ? 'cancelled' : $status, 'cancel_requested' => true, 'receipt_version' => DbRow::int($row, 'receipt_version') + 1]);
+            $this->connection->table('tenant_pg_provision_attempts')->where('id', $id)->update(['status' => $status === OperationStatus::Accepted->value ? OperationStatus::Cancelled->value : $status, 'cancel_requested' => true, 'receipt_version' => DbRow::int($row, 'receipt_version') + 1]);
 
             return $this->receipt($this->find($id));
         });
@@ -194,7 +195,7 @@ final readonly class ProvisionJournal
         return $this->withFence($row, function (Closure $fence) use ($id): OperationReceipt {
             $r = $this->find($id);
             $status = DbRow::str($r, 'status');
-            if ($status === 'succeeded') {
+            if ($status === OperationStatus::Succeeded->value) {
                 $fence();
                 $this->verifyTemplate($r);
                 $this->integrity->verifyAccount($this->snapshot($r));
@@ -203,7 +204,7 @@ final readonly class ProvisionJournal
 
                 return $this->receipt($r);
             }
-            if (! in_array($status, ['running', 'unknown'], true)) {
+            if (! in_array($status, [OperationStatus::Running->value, OperationStatus::Unknown->value], true)) {
                 throw new ClaimUnavailable('No submitted attempt to reconcile.');
             }
             try {
@@ -213,7 +214,7 @@ final readonly class ProvisionJournal
                 ($this->verifyBinding)($this->snapshot($r));
                 $fence();
             } catch (Throwable) {
-                $this->connection->table('tenant_pg_provision_attempts')->where('id', $id)->whereIn('status', ['running', 'unknown'])->update(['status' => 'unknown']);
+                $this->connection->table('tenant_pg_provision_attempts')->where('id', $id)->whereIn('status', [OperationStatus::Running->value, OperationStatus::Unknown->value])->update(['status' => OperationStatus::Unknown->value]);
 
                 return $this->receipt($this->find($id));
             }
@@ -225,7 +226,7 @@ final readonly class ProvisionJournal
                 }
                 $this->assertResourceProvisioningEligible($current);
                 $cancel = DbRow::bool($current, 'cancel_requested');
-                $this->connection->table('tenant_pg_provision_attempts')->where('id', $id)->update(['status' => $cancel ? 'cancelled' : 'succeeded', 'observed_effect' => $cancel ? 'quarantined' : 'verified', 'receipt_version' => DbRow::int($current, 'receipt_version') + 1]);
+                $this->connection->table('tenant_pg_provision_attempts')->where('id', $id)->update(['status' => $cancel ? OperationStatus::Cancelled->value : OperationStatus::Succeeded->value, 'observed_effect' => $cancel ? ObservedEffect::Quarantined->value : ObservedEffect::Verified->value, 'receipt_version' => DbRow::int($current, 'receipt_version') + 1]);
             });
 
             return $this->receipt($this->find($id));
@@ -240,7 +241,7 @@ final readonly class ProvisionJournal
             ->first();
         if ($resource === null
             || DbRow::raw($resource, 'deleted_at') !== null
-            || DbRow::str($resource, 'status') !== 'provisioning'
+            || DbRow::str($resource, 'status') !== ResourceStatus::Provisioning->value
             || DbRow::str($resource, 'incarnation') !== DbRow::str($attempt, 'incarnation')
             || DbRow::str($resource, 'cluster_id') !== DbRow::str($attempt, 'cluster_id')
             || DbRow::str($resource, 'database_name') !== DbRow::str($attempt, 'database_name')

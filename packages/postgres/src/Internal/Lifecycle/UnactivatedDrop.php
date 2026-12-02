@@ -13,12 +13,15 @@ use Packman\Attributes\Internal;
 use Tenant\Exceptions\Context\ContextUnavailable;
 use Tenant\Exceptions\Verification\StaleIncarnation;
 use Tenant\Postgres\Admission;
+use Tenant\Postgres\Enums\ObservedEffect;
+use Tenant\Postgres\Enums\OperationStatus;
 use Tenant\Postgres\Exceptions\Claim\ClaimConflict;
 use Tenant\Postgres\Exceptions\Claim\ClaimUnavailable;
 use Tenant\Postgres\Exceptions\ResourceQuarantined;
 use Tenant\Postgres\Internal\Claim\CanonicalIntent;
 use Tenant\Postgres\Internal\Database\DbRow;
 use Tenant\Postgres\Internal\Database\PostgresIdentifier;
+use Tenant\Postgres\Internal\Database\ResourceStatus;
 use Tenant\Postgres\Internal\Recovery\PhysicalFence;
 use Tenant\Postgres\OperationKey;
 use Tenant\Postgres\OperationReceipt;
@@ -74,13 +77,13 @@ final readonly class UnactivatedDrop
         $compKeyHash = hash('sha256', "tenant:drop_unactivated:v1\0".$claimKey->storageKey()."\0".$resourceRef."\0".$incarnation);
         $existingOp = $this->operations->table()->where('key_hash', $compKeyHash)->first();
 
-        if ($existingOp !== null && DbRow::str($existingOp, 'status') === 'cancelled' && DbRow::str($existingOp, 'observed_effect') === 'none') {
+        if ($existingOp !== null && DbRow::str($existingOp, 'status') === OperationStatus::Cancelled->value && DbRow::str($existingOp, 'observed_effect') === ObservedEffect::None->value) {
             $this->operations->resource($existingOp);
 
             return $this->operations->receipt($existingOp);
         }
 
-        if (DbRow::raw($initialResource, 'deleted_at') !== null || DbRow::str($initialResource, 'status') === 'deleted') {
+        if (DbRow::raw($initialResource, 'deleted_at') !== null || DbRow::str($initialResource, 'status') === ResourceStatus::Deleted->value) {
             if ($this->targets->database($databaseName, $clusterId) !== null) {
                 throw new ClaimUnavailable('Refusing compensation retry against a reused database name.');
             }
@@ -98,10 +101,10 @@ final readonly class UnactivatedDrop
 
         $initialStatus = DbRow::str($initialResource, 'status');
         $initialGeneration = DbRow::str($initialResource, 'recovery_generation');
-        $resumableDelete = $initialStatus === 'deleting'
+        $resumableDelete = $initialStatus === ResourceStatus::Deleting->value
             && $existingOp !== null
             && DbRow::operationStatus($existingOp)->isInFlight();
-        if ($initialStatus !== 'provisioning' && ! $resumableDelete) {
+        if ($initialStatus !== ResourceStatus::Provisioning->value && ! $resumableDelete) {
             throw new ResourceQuarantined('Activated or non-provisioning database cannot be dropped via unactivated compensation.');
         }
 
@@ -194,7 +197,7 @@ final readonly class UnactivatedDrop
         }
 
         $existingOp = $this->operations->table()->where('key_hash', $request->keyHash)->lockForUpdate()->first();
-        if (DbRow::raw($resource, 'deleted_at') !== null || DbRow::str($resource, 'status') === 'deleted') {
+        if (DbRow::raw($resource, 'deleted_at') !== null || DbRow::str($resource, 'status') === ResourceStatus::Deleted->value) {
             if ($liveDb !== null) {
                 throw new ClaimUnavailable('Refusing compensation retry against a reused database name.');
             }
@@ -214,7 +217,7 @@ final readonly class UnactivatedDrop
             throw new ContextUnavailable;
         }
 
-        if ($existingOp !== null && DbRow::str($existingOp, 'status') === 'cancelled' && DbRow::str($existingOp, 'observed_effect') === 'none') {
+        if ($existingOp !== null && DbRow::str($existingOp, 'status') === OperationStatus::Cancelled->value && DbRow::str($existingOp, 'observed_effect') === ObservedEffect::None->value) {
             return [
                 'opId' => DbRow::str($existingOp, 'id'),
                 'done' => $this->operations->receipt($existingOp),
@@ -258,10 +261,10 @@ final readonly class UnactivatedDrop
         }
 
         $status = DbRow::str($resource, 'status');
-        $resumable = $status === 'deleting'
+        $resumable = $status === ResourceStatus::Deleting->value
             && $existingOp !== null
             && DbRow::operationStatus($existingOp)->isInFlight();
-        if ($status !== 'provisioning' && ! $resumable) {
+        if ($status !== ResourceStatus::Provisioning->value && ! $resumable) {
             throw new ResourceQuarantined('Activated or non-provisioning database cannot be dropped via unactivated compensation.');
         }
 
@@ -280,7 +283,7 @@ final readonly class UnactivatedDrop
         if ($existingOp !== null) {
             $opId = DbRow::str($existingOp, 'id');
             $this->operations->table()->where('id', $opId)->update([
-                'status' => 'running',
+                'status' => OperationStatus::Running->value,
                 'attempt_generation' => DbRow::int($existingOp, 'attempt_generation') + 1,
                 'receipt_version' => DbRow::int($existingOp, 'receipt_version') + 1,
                 'database_oid' => $request->expectedOid ?? $recordedOid,
@@ -289,16 +292,16 @@ final readonly class UnactivatedDrop
             $opId = $this->insertOperation($request, $resource, $generation, $resourceGeneration);
         }
 
-        if (DbRow::str($provision, 'status') === 'accepted') {
+        if (DbRow::str($provision, 'status') === OperationStatus::Accepted->value) {
             $this->closeProvisionAttempt($provision);
         }
 
         $updated = $this->connection->table('tenant_pg_resources')
             ->where('id', $resourceId)
-            ->whereIn('status', ['provisioning', 'deleting'])
+            ->whereIn('status', [ResourceStatus::Provisioning->value, ResourceStatus::Deleting->value])
             ->where('incarnation', $request->incarnation)
             ->whereNull('deleted_at')
-            ->update(['status' => 'deleting']);
+            ->update(['status' => ResourceStatus::Deleting->value]);
         if ($updated !== 1) {
             throw new ResourceQuarantined('Concurrent activation or resource state change excluded unactivated drop.');
         }
@@ -339,10 +342,10 @@ final readonly class UnactivatedDrop
             'database_name' => $request->databaseName,
             'route_revision' => DbRow::str($resource, 'route_revision'),
             'recovery_generation' => $effectiveGeneration,
-            'status' => 'running',
+            'status' => OperationStatus::Running->value,
             'attempt_generation' => 1,
             'receipt_version' => 1,
-            'observed_effect' => 'none',
+            'observed_effect' => ObservedEffect::None->value,
             'cancel_requested' => false,
             'export_id' => null,
             'export_ref' => null,
@@ -392,7 +395,7 @@ final readonly class UnactivatedDrop
             if ($currentResource === null
                 || DbRow::raw($currentResource, 'deleted_at') !== null
                 || DbRow::str($currentResource, 'incarnation') !== $request->incarnation
-                || DbRow::str($currentResource, 'status') !== 'deleting') {
+                || DbRow::str($currentResource, 'status') !== ResourceStatus::Deleting->value) {
                 throw new ResourceQuarantined('Unactivated target state changed before DROP.');
             }
 
@@ -430,7 +433,7 @@ final readonly class UnactivatedDrop
                 $targetPdo = $target->getPdo();
                 $assertBothFences();
                 // Reserve submission against cancelIntent before sending nontransactional DDL.
-                $submitted = $this->operations->table()->where('id', $opId)->where('status', 'running')->where('cancel_requested', false)->update([
+                $submitted = $this->operations->table()->where('id', $opId)->where('status', OperationStatus::Running->value)->where('cancel_requested', false)->update([
                     'backend_pid' => DbRow::raw($backend, 'pid'),
                     'backend_start' => DbRow::str($backend, 'started'),
                 ]);
@@ -480,7 +483,7 @@ final readonly class UnactivatedDrop
             if ($resource === null
                 || DbRow::raw($resource, 'deleted_at') !== null
                 || DbRow::str($resource, 'incarnation') !== $incarnation
-                || DbRow::str($resource, 'status') !== 'deleting') {
+                || DbRow::str($resource, 'status') !== ResourceStatus::Deleting->value) {
                 throw new ClaimUnavailable('Unactivated resource changed before publication.');
             }
 
@@ -495,14 +498,14 @@ final readonly class UnactivatedDrop
                 || DbRow::str($provision, 'database_name') !== DbRow::str($resource, 'database_name')) {
                 throw new ClaimConflict('Original provisioning claim mismatch before publication.');
             }
-            if (in_array(DbRow::str($provision, 'status'), ['accepted', 'running', 'unknown'], true)) {
+            if (in_array(DbRow::str($provision, 'status'), [OperationStatus::Accepted->value, OperationStatus::Running->value, OperationStatus::Unknown->value], true)) {
                 $this->closeProvisionAttempt($provision);
             }
 
             $receiptVersion = DbRow::int($current, 'receipt_version') + 1;
-            $effect = $dropped ? 'dropped' : 'none';
+            $effect = $dropped ? ObservedEffect::Dropped->value : ObservedEffect::None->value;
             $this->operations->table()->where('id', $opId)->update([
-                'status' => DbRow::bool($current, 'cancel_requested') ? 'cancelled' : 'succeeded',
+                'status' => DbRow::bool($current, 'cancel_requested') ? OperationStatus::Cancelled->value : OperationStatus::Succeeded->value,
                 'observed_effect' => $effect,
                 'receipt_version' => $receiptVersion,
             ]);
@@ -510,14 +513,14 @@ final readonly class UnactivatedDrop
             $updated = $this->connection->table('tenant_pg_resources')
                 ->where('resource_ref', $resourceRef)
                 ->where('incarnation', $incarnation)
-                ->where('status', 'deleting')
+                ->where('status', ResourceStatus::Deleting->value)
                 ->where('capacity_released', false)
                 ->whereNull('deleted_at')
                 ->update($dropped ? [
-                    'status' => 'deleted',
+                    'status' => ResourceStatus::Deleted->value,
                     'deleted_at' => new DateTimeImmutable,
                     'capacity_released' => true,
-                ] : ['status' => 'quarantined']);
+                ] : ['status' => ResourceStatus::Quarantined->value]);
             if ($updated !== 1) {
                 throw new ClaimUnavailable('Resource changed before publication.');
             }
@@ -541,15 +544,15 @@ final readonly class UnactivatedDrop
     private function closeProvisionAttempt(object $provision): void
     {
         $changes = [
-            'status' => 'cancelled',
+            'status' => OperationStatus::Cancelled->value,
             'cancel_requested' => true,
-            'observed_effect' => 'quarantined',
+            'observed_effect' => ObservedEffect::Quarantined->value,
             'receipt_version' => DbRow::int($provision, 'receipt_version') + 1,
         ];
 
         $this->connection->table('tenant_pg_provision_attempts')
             ->where('id', DbRow::str($provision, 'id'))
-            ->whereIn('status', ['accepted', 'running', 'unknown'])
+            ->whereIn('status', [OperationStatus::Accepted->value, OperationStatus::Running->value, OperationStatus::Unknown->value])
             ->update($changes);
     }
 
@@ -559,8 +562,8 @@ final readonly class UnactivatedDrop
             $current = $this->operations->table()->where('id', $opId)->lockForUpdate()->first();
             if ($current !== null && DbRow::operationStatus($current)->isInFlight()) {
                 $this->operations->table()->where('id', $opId)->update([
-                    'status' => 'unknown',
-                    'observed_effect' => 'quarantined',
+                    'status' => OperationStatus::Unknown->value,
+                    'observed_effect' => ObservedEffect::Quarantined->value,
                     'receipt_version' => DbRow::int($current, 'receipt_version') + 1,
                 ]);
             }
@@ -580,7 +583,7 @@ final readonly class UnactivatedDrop
         if ($resource === null
             || DbRow::raw($resource, 'deleted_at') !== null
             || DbRow::str($resource, 'incarnation') !== $incarnation
-            || DbRow::str($resource, 'status') !== 'deleting') {
+            || DbRow::str($resource, 'status') !== ResourceStatus::Deleting->value) {
             throw new ResourceQuarantined('Target resource is no longer eligible for unactivated drop.');
         }
     }

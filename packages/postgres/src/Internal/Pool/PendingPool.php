@@ -17,6 +17,7 @@ use Tenant\Postgres\Exceptions\Claim\ClaimUnavailable;
 use Tenant\Postgres\Internal\Claim\OperationKeys;
 use Tenant\Postgres\Internal\Claim\ProvisionJournal;
 use Tenant\Postgres\Internal\Database\DbRow;
+use Tenant\Postgres\Internal\Database\ResourceStatus;
 use Tenant\Postgres\Internal\Database\TemplateClonePostgreSQLManager;
 use Tenant\Postgres\Internal\Database\TemplateIntegrityVerifier;
 use Tenant\Postgres\Internal\Recovery\AnchorHistory;
@@ -89,7 +90,7 @@ final readonly class PendingPool
                 throw new ClaimUnavailable('Invalid allocated database name.');
             }
             $snapshot = new ResourceSnapshot('pg:'.$id, (string) Str::uuid7(), $intent->templateVersion, $intent->clusterId, $database);
-            $this->connection->table('tenant_pg_resources')->insert(['id' => $id, 'cluster_id' => $intent->clusterId, 'template_version' => $intent->templateVersion, 'status' => 'provisioning', 'signup_key' => $bindToKey ? $hash : null, 'signup_request_digest' => $bindToKey ? $intent->digest() : null, 'signup_cluster_id' => $bindToKey ? $intent->clusterId : null, 'signup_template_id' => $bindToKey ? $intent->templateId : null, 'resource_ref' => $snapshot->resourceRef, 'incarnation' => $snapshot->incarnation, 'database_name' => $snapshot->databaseName, 'route_revision' => '1', 'recovery_generation' => $this->anchor === null ? (string) Str::uuid7() : AnchorHistory::assertCurrent($this->connection, $this->anchor)]);
+            $this->connection->table('tenant_pg_resources')->insert(['id' => $id, 'cluster_id' => $intent->clusterId, 'template_version' => $intent->templateVersion, 'status' => ResourceStatus::Provisioning->value, 'signup_key' => $bindToKey ? $hash : null, 'signup_request_digest' => $bindToKey ? $intent->digest() : null, 'signup_cluster_id' => $bindToKey ? $intent->clusterId : null, 'signup_template_id' => $bindToKey ? $intent->templateId : null, 'resource_ref' => $snapshot->resourceRef, 'incarnation' => $snapshot->incarnation, 'database_name' => $snapshot->databaseName, 'route_revision' => '1', 'recovery_generation' => $this->anchor === null ? (string) Str::uuid7() : AnchorHistory::assertCurrent($this->connection, $this->anchor)]);
             $this->connection->table('tenant_pg_clusters')->where('id', $intent->clusterId)->increment('database_count');
 
             return [$this->journal->register($intent, $key, $snapshot, $templateDb, $admission), $snapshot];
@@ -100,7 +101,7 @@ final readonly class PendingPool
         }
         if ($receipt->status === OperationStatus::Succeeded && ! $bindToKey) {
             ($this->verifyBinding)($snapshot);
-            $this->connection->table('tenant_pg_resources')->where('resource_ref', $snapshot->resourceRef)->where('incarnation', $snapshot->incarnation)->where('status', 'provisioning')->whereNull('signup_key')->update(['status' => 'pending']);
+            $this->connection->table('tenant_pg_resources')->where('resource_ref', $snapshot->resourceRef)->where('incarnation', $snapshot->incarnation)->where('status', ResourceStatus::Provisioning->value)->whereNull('signup_key')->update(['status' => ResourceStatus::Pending->value]);
         }
 
         return $receipt;

@@ -17,6 +17,7 @@ use Tenant\Data\Verification\BindingVerificationInput;
 use Tenant\Postgres\Data\Binding\ClusterRouteCatalog;
 use Tenant\Postgres\Data\Binding\PhysicalAccess;
 use Tenant\Postgres\Data\Provisioning\ResourceSnapshot;
+use Tenant\Postgres\Enums\OperationStatus;
 use Tenant\Postgres\Enums\RecoveryKind;
 use Tenant\Postgres\Exceptions\ArchiveUnverified;
 use Tenant\Postgres\Exceptions\ResourceQuarantined;
@@ -24,6 +25,7 @@ use Tenant\Postgres\Internal\Binding\PostgresBindingVerifier;
 use Tenant\Postgres\Internal\Database\DbRow;
 use Tenant\Postgres\Internal\Database\MarkerWriter;
 use Tenant\Postgres\Internal\Database\PostgresRoute;
+use Tenant\Postgres\Internal\Database\ResourceStatus;
 use Tenant\Postgres\Internal\Lifecycle\LifecycleJournal;
 use Tenant\Postgres\Internal\Recovery\AnchorHistory;
 use Tenant\Postgres\Internal\Recovery\PhysicalFence;
@@ -74,11 +76,11 @@ final readonly class RecoveryOperator
         return $this->fenced($names, 0, function () use ($plan): string {
             // An advisory fence alone is insufficient: exclude known live delayed backends.
             foreach (['tenant_pg_lifecycle_operations', 'tenant_pg_provision_attempts'] as $table) {
-                if ($this->catalog->table($table)->whereIn('status', ['accepted', 'running', 'unknown'])->exists()) {
+                if ($this->catalog->table($table)->whereIn('status', [OperationStatus::Accepted->value, OperationStatus::Running->value, OperationStatus::Unknown->value])->exists()) {
                     throw new ResourceQuarantined('Original operation unresolved; reconcile before recovery.');
                 }
             }
-            $this->catalog->transaction(fn () => $this->catalog->table('tenant_pg_resources')->whereNull('deleted_at')->update(['status' => 'quarantined']));
+            $this->catalog->transaction(fn () => $this->catalog->table('tenant_pg_resources')->whereNull('deleted_at')->update(['status' => ResourceStatus::Quarantined->value]));
             // A crash between anchor advancement and catalog update leaves admission fail-closed.
             $generation = $this->journal->recoveryAnchor()->advance($plan->externalGeneration);
             $this->catalog->table('tenant_pg_control')->where('id', 1)->update(['recovery_generation' => $generation]);
@@ -106,7 +108,7 @@ final readonly class RecoveryOperator
 
         return new PhysicalFence($this->catalog)->run($intent->targetDatabase, function (Closure $fence) use ($plan, $intent, $generation): ResourceRecovery {
             $row = $this->target($intent);
-            if (! in_array(DbRow::str($row, 'status'), ['deleted', 'quarantined', 'recovering'], true)) {
+            if (! in_array(DbRow::str($row, 'status'), [ResourceStatus::Deleted->value, ResourceStatus::Quarantined->value, ResourceStatus::Recovering->value], true)) {
                 throw new ResourceQuarantined('Target admission must be closed.');
             }
             $route = ($this->managementRoute)($row);
@@ -159,7 +161,7 @@ final readonly class RecoveryOperator
                 }
                 $fence();
                 $this->journal->assertHistory();
-                if ($this->catalog->table('tenant_pg_resources')->where('resource_ref', $rowRef)->where('incarnation', $incarnation)->update(['status' => 'quarantined', 'deleted_at' => null]) !== 1) {
+                if ($this->catalog->table('tenant_pg_resources')->where('resource_ref', $rowRef)->where('incarnation', $incarnation)->update(['status' => ResourceStatus::Quarantined->value, 'deleted_at' => null]) !== 1) {
                     throw new ResourceQuarantined('Recovery target changed.');
                 }
                 $recovery = new ResourceRecovery($rowRef, $incarnation, $revision, $generation);
@@ -182,7 +184,7 @@ final readonly class RecoveryOperator
         new PhysicalFence($this->catalog)->run(DbRow::str($row, 'database_name'), function (Closure $fence) use ($recovery): void {
             $this->verifyReplacement($recovery);
             $fence();
-            if ($this->catalog->table('tenant_pg_resources')->where('resource_ref', $recovery->resourceRef)->where('incarnation', $recovery->incarnation)->where('route_revision', $recovery->routeRevision)->where('recovery_generation', $recovery->recoveryGeneration)->where('status', 'quarantined')->update(['status' => 'ready']) !== 1) {
+            if ($this->catalog->table('tenant_pg_resources')->where('resource_ref', $recovery->resourceRef)->where('incarnation', $recovery->incarnation)->where('route_revision', $recovery->routeRevision)->where('recovery_generation', $recovery->recoveryGeneration)->where('status', ResourceStatus::Quarantined->value)->update(['status' => ResourceStatus::Ready->value]) !== 1) {
                 throw new ResourceQuarantined('Recovery admission CAS failed.');
             }
         });
@@ -200,11 +202,11 @@ final readonly class RecoveryOperator
         AnchorHistory::assertComplete($this->catalog, $anchor);
         $names = $this->catalogDatabaseNames();
         $this->fenced($names, 0, function () use ($generation): void {
-            if ($this->catalog->table('tenant_pg_lifecycle_operations')->whereIn('status', ['accepted', 'running', 'unknown'])->exists() || $this->catalog->table('tenant_pg_provision_attempts')->whereIn('status', ['accepted', 'running', 'unknown'])->exists()) {
+            if ($this->catalog->table('tenant_pg_lifecycle_operations')->whereIn('status', [OperationStatus::Accepted->value, OperationStatus::Running->value, OperationStatus::Unknown->value])->exists() || $this->catalog->table('tenant_pg_provision_attempts')->whereIn('status', [OperationStatus::Accepted->value, OperationStatus::Running->value, OperationStatus::Unknown->value])->exists()) {
                 throw new ResourceQuarantined('Restored operations need reconciliation.');
             }
             $this->catalog->transaction(function () use ($generation): void {
-                $this->catalog->table('tenant_pg_resources')->whereNull('deleted_at')->update(['status' => 'quarantined']);
+                $this->catalog->table('tenant_pg_resources')->whereNull('deleted_at')->update(['status' => ResourceStatus::Quarantined->value]);
                 $this->catalog->table('tenant_pg_control')->where('id', 1)->update(['recovery_generation' => $generation]);
             });
         });
@@ -218,7 +220,7 @@ final readonly class RecoveryOperator
                 ->where('resource_ref', DbRow::str($row, 'resource_ref'))
                 ->where('incarnation', DbRow::str($row, 'incarnation'))
                 ->where('capacity_released', $released)
-                ->update(['status' => 'recovering', 'incarnation' => $incarnation, 'route_revision' => $revision, 'recovery_generation' => $generation, 'capacity_released' => false]);
+                ->update(['status' => ResourceStatus::Recovering->value, 'incarnation' => $incarnation, 'route_revision' => $revision, 'recovery_generation' => $generation, 'capacity_released' => false]);
             if ($updated !== 1) {
                 throw new ResourceQuarantined('Recovery target changed.');
             }

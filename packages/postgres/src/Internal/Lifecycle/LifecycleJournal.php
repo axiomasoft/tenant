@@ -18,6 +18,7 @@ use Tenant\Postgres\Contracts\Lifecycle\RecoveryAnchor;
 use Tenant\Postgres\Data\Binding\ClusterRouteCatalog;
 use Tenant\Postgres\DeleteIntent;
 use Tenant\Postgres\Enums\ExportState;
+use Tenant\Postgres\Enums\ObservedEffect;
 use Tenant\Postgres\Enums\OperationStatus;
 use Tenant\Postgres\Exceptions\ArchiveUnverified;
 use Tenant\Postgres\Exceptions\Claim\ClaimConflict;
@@ -87,8 +88,8 @@ final readonly class LifecycleJournal
         $kind = DbRow::str($r, 'kind');
         $this->assertOperationHistory($r);
         $status = DbRow::str($r, 'status');
-        $this->operations->resource($r, allowDeleted: in_array($kind, ['delete', 'drop_unactivated'], true) && in_array($status, ['succeeded', 'cancelled'], true));
-        if ($kind === 'export' && $status === 'succeeded') {
+        $this->operations->resource($r, allowDeleted: in_array($kind, ['delete', 'drop_unactivated'], true) && in_array($status, [OperationStatus::Succeeded->value, OperationStatus::Cancelled->value], true));
+        if ($kind === 'export' && $status === OperationStatus::Succeeded->value) {
             $this->verifiedArchive($r);
         }
 
@@ -134,13 +135,13 @@ final readonly class LifecycleJournal
                 throw new OriginalOperationMissing('Original operation not found');
             }
             $status = DbRow::str($r, 'status');
-            if ($status === 'succeeded') {
+            if ($status === OperationStatus::Succeeded->value) {
                 throw new ClaimUnavailable('Completed operation cannot be cancelled.');
             }
             if (DbRow::bool($r, 'cancel_requested')) {
                 return $this->operations->receipt($r);
             }
-            $this->operations->table()->where('id', $rowId)->update(['cancel_requested' => true, 'status' => $status === 'accepted' ? 'cancelled' : $status, 'receipt_version' => DbRow::int($r, 'receipt_version') + 1]);
+            $this->operations->table()->where('id', $rowId)->update(['cancel_requested' => true, 'status' => $status === OperationStatus::Accepted->value ? OperationStatus::Cancelled->value : $status, 'receipt_version' => DbRow::int($r, 'receipt_version') + 1]);
 
             return $this->operations->receipt($this->operations->find($rowId));
         });
@@ -156,10 +157,10 @@ final readonly class LifecycleJournal
             $r = $this->referenced($ref, $admission, 'reconcile');
             $this->guard($r, $fence, allowDeleted: true);
             $status = DbRow::str($r, 'status');
-            if (in_array($status, ['succeeded', 'cancelled'], true)) {
+            if (in_array($status, [OperationStatus::Succeeded->value, OperationStatus::Cancelled->value], true)) {
                 return $this->query($ref, $admission);
             }
-            if (! in_array($status, ['running', 'unknown'], true)) {
+            if (! in_array($status, [OperationStatus::Running->value, OperationStatus::Unknown->value], true)) {
                 throw new ClaimUnavailable('Only an original submitted attempt can be reconciled.');
             }
             $kind = DbRow::str($r, 'kind');
@@ -180,7 +181,7 @@ final readonly class LifecycleJournal
                 $this->assertArchive($r, $manifest);
                 $fence();
 
-                return $this->publish($r, $manifest, 'archived');
+                return $this->publish($r, $manifest, ObservedEffect::Archived->value);
             }
             // Absence is accepted only after the original attempt was submitted and old backend excluded.
             if ($this->targets->database(DbRow::str($r, 'database_name'), $clusterId) !== null) {
@@ -190,7 +191,7 @@ final readonly class LifecycleJournal
             $this->assertPolicy($r);
             $fence();
 
-            return $this->publish($r, null, 'dropped');
+            return $this->publish($r, null, ObservedEffect::Dropped->value);
         });
     }
 
@@ -241,7 +242,7 @@ final readonly class LifecycleJournal
             }
             ($this->verifyBinding)($resource);
             $resourceRef = DbRow::str($resource, 'resource_ref');
-            if ($this->operations->table()->where('resource_ref', $resourceRef)->whereIn('status', ['accepted', 'running', 'unknown'])->exists()) {
+            if ($this->operations->table()->where('resource_ref', $resourceRef)->whereIn('status', [OperationStatus::Accepted->value, OperationStatus::Running->value, OperationStatus::Unknown->value])->exists()) {
                 throw new ResourceQuarantined('Original target has an unresolved operation.');
             }
             if ($this->policy === null || ($this->policy)($kind, $intent, $resource) !== true) {
@@ -261,10 +262,10 @@ final readonly class LifecycleJournal
                 'database_name' => DbRow::str($resource, 'database_name'),
                 'route_revision' => DbRow::str($resource, 'route_revision'),
                 'recovery_generation' => $generation,
-                'status' => 'accepted',
+                'status' => OperationStatus::Accepted->value,
                 'attempt_generation' => 0,
                 'receipt_version' => 1,
-                'observed_effect' => 'none',
+                'observed_effect' => ObservedEffect::None->value,
                 'cancel_requested' => false,
                 'export_id' => $intent instanceof ExportIntent ? (string) Str::uuid7() : null,
                 'export_ref' => $intent instanceof DeleteIntent && $intent->exportRef !== null
@@ -302,7 +303,7 @@ final readonly class LifecycleJournal
             $rDatabaseName = DbRow::str($r, 'database_name');
             $clusterId = DbRow::str($r, 'cluster_id');
             $admission->assertAllowed($rKind, $rResourceRef);
-            if (DbRow::str($r, 'status') !== 'accepted') {
+            if (DbRow::str($r, 'status') !== OperationStatus::Accepted->value) {
                 return $this->operations->receipt($r);
             }
             ($this->verifyBinding)($this->operations->resource($r));
@@ -345,10 +346,10 @@ final readonly class LifecycleJournal
                     }
                     $rId = DbRow::str($r, 'id');
                     $this->connection->transaction(function () use ($rId, $rResourceRef, $rIncarnation, $rKind, $databaseOid, $backend): void {
-                        if ($this->operations->table()->where('id', $rId)->where('status', 'accepted')->where('cancel_requested', false)->update(['status' => 'running', 'attempt_generation' => 1, 'receipt_version' => 2, 'database_oid' => $databaseOid, 'backend_pid' => DbRow::raw($backend, 'pid'), 'backend_start' => DbRow::str($backend, 'started')]) !== 1) {
+                        if ($this->operations->table()->where('id', $rId)->where('status', OperationStatus::Accepted->value)->where('cancel_requested', false)->update(['status' => OperationStatus::Running->value, 'attempt_generation' => 1, 'receipt_version' => 2, 'database_oid' => $databaseOid, 'backend_pid' => DbRow::raw($backend, 'pid'), 'backend_start' => DbRow::str($backend, 'started')]) !== 1) {
                             throw new ClaimUnavailable('Attempt changed before submission.');
                         }
-                        $this->connection->table('tenant_pg_resources')->where('resource_ref', $rResourceRef)->where('incarnation', $rIncarnation)->update(['status' => $rKind === 'export' ? 'exporting' : 'deleting']);
+                        $this->connection->table('tenant_pg_resources')->where('resource_ref', $rResourceRef)->where('incarnation', $rIncarnation)->update(['status' => $rKind === 'export' ? ResourceStatus::Exporting->value : ResourceStatus::Deleting->value]);
                     });
                     $r = $this->operations->find($id);
                     try {
@@ -357,7 +358,7 @@ final readonly class LifecycleJournal
                         $admission->assertAllowed($rKind, $rResourceRef);
                         $this->assertPolicy($r);
                         if (DbRow::bool($this->operations->find($id), 'cancel_requested')) {
-                            return $this->publish($r, null, 'none');
+                            return $this->publish($r, null, ObservedEffect::None->value);
                         }
                         if ($rKind === 'export') {
                             $archives = $this->archives ?? throw new ArchiveUnverified('Archive store required.');
@@ -366,7 +367,7 @@ final readonly class LifecycleJournal
                             $this->guard($r, $fence);
                             $this->assertArchive($r, $manifest);
 
-                            return $this->publish($r, $manifest, 'archived');
+                            return $this->publish($r, $manifest, ObservedEffect::Archived->value);
                         }
                         $this->verifiedDeleteArchive($r);
                         ($this->verifyBinding)($this->operations->resource($r));
@@ -386,7 +387,7 @@ final readonly class LifecycleJournal
                             throw new ClaimUnavailable('DROP has not been observed.');
                         }
 
-                        return $this->publish($r, null, 'dropped');
+                        return $this->publish($r, null, ObservedEffect::Dropped->value);
                     } catch (Throwable $e) {
                         try {
                             $this->unknown($this->operations->find($id));
@@ -416,15 +417,15 @@ final readonly class LifecycleJournal
                 throw new ClaimUnavailable('Attempt changed before publication.');
             }
             $cancel = DbRow::bool($current, 'cancel_requested');
-            $status = $cancel ? 'cancelled' : 'succeeded';
+            $status = $cancel ? OperationStatus::Cancelled->value : OperationStatus::Succeeded->value;
             $receiptVersion = DbRow::int($current, 'receipt_version') + 1;
             $changes = ['status' => $status, 'observed_effect' => $effect, 'receipt_version' => $receiptVersion];
             if ($manifest !== null) {
                 $changes['manifest'] = json_encode(get_object_vars($manifest), JSON_THROW_ON_ERROR);
             }
             $this->operations->table()->where('id', $id)->update($changes);
-            $target = ['status' => $effect === 'dropped' ? 'deleted' : ($cancel ? 'quarantined' : 'exported')];
-            if ($effect === 'dropped') {
+            $target = ['status' => $effect === ObservedEffect::Dropped->value ? ResourceStatus::Deleted->value : ($cancel ? ResourceStatus::Quarantined->value : ResourceStatus::Exported->value)];
+            if ($effect === ObservedEffect::Dropped->value) {
                 $target['deleted_at'] = new DateTimeImmutable;
                 $target['capacity_released'] = true;
             }
@@ -434,7 +435,7 @@ final readonly class LifecycleJournal
                 throw new ClaimUnavailable('Resource changed before publication.');
             }
             // An observed DROP removed the database, including when the receipt is cancelled.
-            if ($effect === 'dropped') {
+            if ($effect === ObservedEffect::Dropped->value) {
                 $this->operations->releaseDatabaseCapacity($resource);
             }
             $this->connection->table('tenant_pg_lifecycle_outbox')->insert(['operation_id' => $id, 'resource_ref' => $resourceRef, 'incarnation' => $incarnation, 'effect' => $effect, 'receipt_version' => $receiptVersion]);
@@ -451,8 +452,8 @@ final readonly class LifecycleJournal
         $this->connection->transaction(function () use ($id, $resourceRef, $incarnation): void {
             $current = $this->operations->table()->where('id', $id)->lockForUpdate()->first();
             if ($current !== null && DbRow::operationStatus($current)->isInFlight()) {
-                $this->operations->table()->where('id', $id)->update(['status' => 'unknown', 'observed_effect' => 'quarantined', 'receipt_version' => DbRow::int($current, 'receipt_version') + 1]);
-                $this->connection->table('tenant_pg_resources')->where('resource_ref', $resourceRef)->where('incarnation', $incarnation)->update(['status' => 'quarantined']);
+                $this->operations->table()->where('id', $id)->update(['status' => OperationStatus::Unknown->value, 'observed_effect' => ObservedEffect::Quarantined->value, 'receipt_version' => DbRow::int($current, 'receipt_version') + 1]);
+                $this->connection->table('tenant_pg_resources')->where('resource_ref', $resourceRef)->where('incarnation', $incarnation)->update(['status' => ResourceStatus::Quarantined->value]);
             }
         });
 
@@ -470,7 +471,7 @@ final readonly class LifecycleJournal
         $rRef = DbRow::str($r, 'resource_ref');
         $rIncarnation = DbRow::str($r, 'incarnation');
         if (DbRow::str($export, 'kind') !== 'export'
-            || DbRow::str($export, 'status') !== 'succeeded'
+            || DbRow::str($export, 'status') !== OperationStatus::Succeeded->value
             || DbRow::optStr($export, 'export_id') !== $ref->exportId
             || DbRow::str($export, 'key_namespace') !== $ref->operation->namespace
             || DbRow::str($export, 'resource_ref') !== $rRef
