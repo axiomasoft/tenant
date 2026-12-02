@@ -255,11 +255,11 @@
                         },
                         {
                             "name": "runtimeProfile",
-                            "type": "string",
+                            "type": "Tenant\\Laravel\\Enums\\RuntimeProfile",
                             "by_reference": false,
                             "variadic": false,
                             "optional": true,
-                            "default": "'laravel-pg-database'",
+                            "default": "\\Tenant\\Laravel\\Enums\\RuntimeProfile::PgDatabase",
                             "flags": 1
                         },
                         {
@@ -1341,6 +1341,32 @@
             "constants": [],
             "enum_backing": null,
             "enum_cases": []
+        },
+        "Tenant\\Laravel\\Enums\\RuntimeProfile": {
+            "kind": "enum",
+            "layer": "api",
+            "since": "1.0",
+            "final": true,
+            "readonly": false,
+            "abstract": false,
+            "extends": [],
+            "implements": [],
+            "uses": [],
+            "doc": [],
+            "methods": {},
+            "properties": {},
+            "constants": [],
+            "enum_backing": "string",
+            "enum_cases": [
+                {
+                    "name": "PgDatabase",
+                    "value": "'laravel-pg-database'"
+                },
+                {
+                    "name": "Scoped",
+                    "value": "'laravel-scoped'"
+                }
+            ]
         },
         "Tenant\\Laravel\\Http\\ContextRequestBoundary": {
             "kind": "class",

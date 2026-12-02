@@ -40,6 +40,7 @@ use Tenant\Exceptions\Verification\BindingMismatch;
 use Tenant\Laravel\Configuration\TenantOptions;
 use Tenant\Laravel\Contracts\Facilities\ResourceScope;
 use Tenant\Laravel\Data\ResourceDescriptor;
+use Tenant\Laravel\Enums\RuntimeProfile;
 use Tenant\Laravel\Internal\Configuration\FrameworkConfig;
 use Tenant\Laravel\Internal\Facilities\CacheFacility;
 use Tenant\Laravel\Internal\Facilities\DatabaseFacility;
@@ -61,15 +62,15 @@ final class LaravelRuntimeFactory
         new FacilitiesValidator($configRepo, $options)->assertValid();
 
         $config = new FrameworkConfig(static fn (): Repository => FrameworkConfig::service($app, 'config', Repository::class));
-        $physical = $options->runtimeProfile === 'laravel-pg-database';
+        $physical = $options->runtimeProfile === RuntimeProfile::PgDatabase;
         $services = self::services($app);
         if ($physical) {
             $verifier = self::runtimeVerifier($app);
-            $profiles = ['laravel-pg-database' => ['version' => 1, 'modes' => ['tenant', 'central'], 'requiredCapabilities' => ['tenant:database', 'tenant:binding-verification', 'tenant:scope-generation'], 'bindingCapability' => 'tenant:binding-verification']];
+            $profiles = [RuntimeProfile::PgDatabase->value => ['version' => 1, 'modes' => ['tenant', 'central'], 'requiredCapabilities' => ['tenant:database', 'tenant:binding-verification', 'tenant:scope-generation'], 'bindingCapability' => 'tenant:binding-verification']];
             array_unshift($services, ['id' => 'host:verifier', 'slot' => 'tenant:binding/default', 'spiVersion' => 1, 'service' => $verifier, 'capabilities' => ['tenant:binding-verification']]);
         } else {
             $profiles = [
-                'laravel-scoped' => ['version' => 1, 'modes' => ['tenant', 'central'], 'requiredCapabilities' => ['tenant:scope-generation']],
+                RuntimeProfile::Scoped->value => ['version' => 1, 'modes' => ['tenant', 'central'], 'requiredCapabilities' => ['tenant:scope-generation']],
                 'single' => ['version' => 1, 'modes' => ['single'], 'requiredCapabilities' => ['tenant:scope-generation']],
             ];
         }

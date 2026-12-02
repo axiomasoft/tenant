@@ -11,12 +11,13 @@ use Packman\Doctor\Enums\CheckStatus;
 use Tenant\Laravel\Configuration\TenantFacilitiesOptions;
 use Tenant\Laravel\Configuration\TenantOptions;
 use Tenant\Laravel\Diagnostics\TenantDoctorCheck;
+use Tenant\Laravel\Enums\RuntimeProfile;
 
 it('compiles immutable TenantOptions and TenantFacilitiesOptions from config arrays', function (): void {
     $defaults = TenantOptions::fromArray([], 'tenant');
 
     expect($defaults->centralConnection)->toBe('central')
-        ->and($defaults->runtimeProfile)->toBe('laravel-pg-database')
+        ->and($defaults->runtimeProfile)->toBe(RuntimeProfile::PgDatabase)
         ->and($defaults->cacheStores)->toBe(['tenant'])
         ->and($defaults->centralCacheStores)->toBe(['central'])
         ->and($defaults->storageDriver)->toBe('local')
@@ -69,7 +70,7 @@ it('requires an explicit host database owner before enabling the scoped runtime 
         'facilities' => ['database' => false],
         'shared' => ['database' => ['owner' => 'host:eloquent', 'purpose' => 'host:row-isolation']],
     ]);
-    expect($scoped->runtimeProfile)->toBe('laravel-scoped')
+    expect($scoped->runtimeProfile)->toBe(RuntimeProfile::Scoped)
         ->and($scoped->facilities->database)->toBeFalse();
 });
 

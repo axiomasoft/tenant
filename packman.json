@@ -38,6 +38,7 @@
                 "Contracts",
                 "Data",
                 "Diagnostics",
+                "Enums",
                 "Http",
                 "Internal",
                 "Laravel",
