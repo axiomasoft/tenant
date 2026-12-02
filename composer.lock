@@ -210,11 +210,11 @@
             "dist": {
                 "type": "path",
                 "url": "packages/laravel",
-                "reference": "33b96480de9164cbe4d3446ada08d329d914f52d"
+                "reference": "ee407344b15253d035bd3f4e7fdceaab7fe513dd"
             },
             "require": {
                 "axiomasoft/packman": "^0.1.2",
-                "axiomasoft/tenant": "^1.0",
+                "axiomasoft/tenant": "self.version",
                 "ext-intl": "*",
                 "ext-posix": "*",
                 "illuminate/cache": "^12.0 || ^13.0",
@@ -278,12 +278,12 @@
             "dist": {
                 "type": "path",
                 "url": "packages/postgres",
-                "reference": "267e0a78147e35f3783959e0905a3b990557a3ef"
+                "reference": "16e56b9c236d764e6cd09ab7018691f1dcf47495"
             },
             "require": {
                 "axiomasoft/packman": "^0.1.2",
                 "axiomasoft/packman-schema": "^0.1.2",
-                "axiomasoft/tenant": "^1.0",
+                "axiomasoft/tenant": "self.version",
                 "ext-pdo": "*",
                 "ext-pdo_pgsql": "*",
                 "ext-sodium": "*",
@@ -6460,12 +6460,12 @@
             "dist": {
                 "type": "path",
                 "url": "packages/panels",
-                "reference": "5103f9d88e4fa03b61df8e04298eecac8ecdb2ea"
+                "reference": "a437f52f64ea1d3b190898edf73b22ccd4f11ded"
             },
             "require": {
                 "axiomasoft/packman": "^0.1.2",
                 "axiomasoft/packman-panels": "^0.1.2",
-                "axiomasoft/tenant": "^1.0",
+                "axiomasoft/tenant": "self.version",
                 "illuminate/contracts": "^12.0 || ^13.0",
                 "illuminate/support": "^12.0 || ^13.0",
                 "php": ">=8.4 <8.7"
