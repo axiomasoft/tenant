@@ -16,4 +16,10 @@ final readonly class ProfileRef
             throw new InvalidArgumentException('Invalid profile');
         }
     }
+
+    /** The fixed profile every single-mode selection carries. */
+    public static function single(): self
+    {
+        return new self('single', 1);
+    }
 }

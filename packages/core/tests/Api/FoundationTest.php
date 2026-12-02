@@ -128,3 +128,24 @@ it('validates reference shape and rejects mutable or central tenant data', funct
     $tenant = ['schema' => 'tenant.context/1', 'mode' => 'tenant', 'profileId' => 'tenant', 'profileVersion' => 1, 'namespace' => 'acme', 'isolationId' => 'A', 'resourceRef' => 'A', 'incarnation' => 'i1', 'routeRevision' => 'r1', 'extensions' => [['type' => 'acme:feature', 'version' => 1, 'required' => true, 'refs' => ['key' => new stdClass]]]];
     expect(fn (): ContextReference => new ContextReference($tenant))->toThrow(InvalidArgumentException::class);
 });
+
+it('exposes the validated reference as typed properties', function (): void {
+    $central = new ContextReference(['schema' => 'tenant.context/1', 'mode' => 'central', 'profileId' => 'central', 'profileVersion' => 1, 'extensions' => []]);
+    expect($central->mode)->toBe(IsolationMode::Central)
+        ->and($central->profile->id)->toBe('central')
+        ->and($central->identity)->toBeNull()
+        ->and($central->binding)->toBeNull()
+        ->and($central->extensions)->toBe([]);
+
+    $tenant = new ContextReference(['schema' => 'tenant.context/1', 'mode' => 'tenant', 'profileId' => 'tenant', 'profileVersion' => 2, 'namespace' => 'acme', 'isolationId' => 'A', 'resourceRef' => 'R', 'incarnation' => 'i1', 'routeRevision' => 'r1', 'extensions' => [['type' => 'acme:feature', 'version' => 1, 'required' => true, 'refs' => ['key' => 'v']]]]);
+    expect($tenant->mode)->toBe(IsolationMode::Tenant)
+        ->and($tenant->profile->version)->toBe(2)
+        ->and($tenant->identity?->id)->toBe('A')
+        ->and($tenant->binding?->incarnation)->toBe('i1')
+        ->and($tenant->extensions[0]->refs)->toBe(['key' => 'v']);
+
+    $single = ['schema' => 'tenant.context/1', 'mode' => 'single', 'profileId' => 'tenant', 'profileVersion' => 1, 'namespace' => 'acme', 'isolationId' => 'A', 'resourceRef' => 'R', 'incarnation' => 'i1', 'routeRevision' => 'r1', 'extensions' => []];
+    expect(fn (): ContextReference => new ContextReference($single))->toThrow(InvalidArgumentException::class, 'Invalid single profile')
+        ->and(fn (): ContextReference => new ContextReference(['mode' => 'shared'] + $single))->toThrow(InvalidArgumentException::class)
+        ->and(new ContextReference(['profileId' => 'single'] + $single)->profile)->toEqual(ProfileRef::single());
+});

@@ -1419,9 +1419,59 @@
                 }
             },
             "properties": {
+                "binding": {
+                    "flags": 1,
+                    "type": "?Tenant\\Data\\Verification\\BindingExpectation",
+                    "readonly": true,
+                    "visibility": "public",
+                    "static": false,
+                    "default": null,
+                    "doc": [],
+                    "hooks": []
+                },
                 "envelope": {
                     "flags": 1,
                     "type": "array",
+                    "readonly": true,
+                    "visibility": "public",
+                    "static": false,
+                    "default": null,
+                    "doc": [],
+                    "hooks": []
+                },
+                "extensions": {
+                    "flags": 1,
+                    "type": "array",
+                    "readonly": true,
+                    "visibility": "public",
+                    "static": false,
+                    "default": null,
+                    "doc": [],
+                    "hooks": []
+                },
+                "identity": {
+                    "flags": 1,
+                    "type": "?Tenant\\Data\\Context\\IsolationIdentity",
+                    "readonly": true,
+                    "visibility": "public",
+                    "static": false,
+                    "default": null,
+                    "doc": [],
+                    "hooks": []
+                },
+                "mode": {
+                    "flags": 1,
+                    "type": "Tenant\\Enums\\IsolationMode",
+                    "readonly": true,
+                    "visibility": "public",
+                    "static": false,
+                    "default": null,
+                    "doc": [],
+                    "hooks": []
+                },
+                "profile": {
+                    "flags": 1,
+                    "type": "Tenant\\Data\\Context\\ProfileRef",
                     "readonly": true,
                     "visibility": "public",
                     "static": false,
@@ -1895,6 +1945,16 @@
                         }
                     ],
                     "return": null,
+                    "doc": []
+                },
+                "single": {
+                    "visibility": "public",
+                    "static": true,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [],
+                    "return": "self",
                     "doc": []
                 }
             },

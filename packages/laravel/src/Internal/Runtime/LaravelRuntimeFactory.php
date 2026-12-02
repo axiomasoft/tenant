@@ -29,6 +29,7 @@ use Tenant\Contracts\Verification\RuntimeConnectionVerifier;
 use Tenant\Data\Composition\CapabilityId;
 use Tenant\Data\Composition\ParticipantDeclaration;
 use Tenant\Data\Context\ContextState;
+use Tenant\Data\Context\ProfileRef;
 use Tenant\Data\Context\Purpose;
 use Tenant\Data\Context\Selection;
 use Tenant\Data\Verification\BindingVerificationInput;
@@ -67,12 +68,12 @@ final class LaravelRuntimeFactory
         $services = self::services($app);
         if ($physical) {
             $verifier = self::runtimeVerifier($app);
-            $profiles = [RuntimeProfile::PgDatabase->value => ['version' => 1, 'modes' => ['tenant', 'central'], 'requiredCapabilities' => ['tenant:database', 'tenant:binding-verification', 'tenant:scope-generation'], 'bindingCapability' => 'tenant:binding-verification']];
+            $profiles = [RuntimeProfile::PgDatabase->value => ['version' => 1, 'modes' => [IsolationMode::Tenant->value, IsolationMode::Central->value], 'requiredCapabilities' => ['tenant:database', 'tenant:binding-verification', 'tenant:scope-generation'], 'bindingCapability' => 'tenant:binding-verification']];
             array_unshift($services, ['id' => 'host:verifier', 'slot' => 'tenant:binding/default', 'spiVersion' => 1, 'service' => $verifier, 'capabilities' => ['tenant:binding-verification']]);
         } else {
             $profiles = [
-                RuntimeProfile::Scoped->value => ['version' => 1, 'modes' => ['tenant', 'central'], 'requiredCapabilities' => ['tenant:scope-generation']],
-                'single' => ['version' => 1, 'modes' => ['single'], 'requiredCapabilities' => ['tenant:scope-generation']],
+                RuntimeProfile::Scoped->value => ['version' => 1, 'modes' => [IsolationMode::Tenant->value, IsolationMode::Central->value], 'requiredCapabilities' => ['tenant:scope-generation']],
+                ProfileRef::single()->id => ['version' => ProfileRef::single()->version, 'modes' => [IsolationMode::Single->value], 'requiredCapabilities' => ['tenant:scope-generation']],
             ];
         }
         $builder = new CompositionBuilder($profiles, $services);

@@ -31,7 +31,7 @@ final readonly class Selection
     /** @param list<ExtensionRef> $extensions */
     public static function single(IsolationIdentity $identity, array $extensions = [], ?BindingExpectation $binding = null): self
     {
-        return self::make(IsolationMode::Single, $identity, new ProfileRef('single', 1), $extensions, $binding);
+        return self::make(IsolationMode::Single, $identity, ProfileRef::single(), $extensions, $binding);
     }
 
     public static function central(ProfileRef $profile): self
