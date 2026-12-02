@@ -41,8 +41,6 @@ python3 -I -m venv .venv-contracts
 .venv-contracts/bin/python -I -m unittest discover -s tests -p 'test_*.py'
 ```
 
-The qualification lab under `tests/laravel`, `tests/postgres`, and `tests/consumers` is not part of CI. Follow [the lab runbook](docs/architecture/qualification-lab.md) before running it.
-
 ## Public package rules
 
 - Keep `#[Api]`, `#[Spi]`, and `#[Internal]` surfaces accurate. Regenerate `resources/contracts/php-api.json` when a public or SPI type changes.
