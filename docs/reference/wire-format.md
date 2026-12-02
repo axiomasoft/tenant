@@ -52,6 +52,13 @@ No other keys are allowed.
 decodes its own output to prove it round-trips. `decode()` accepts at most 16384 bytes of valid UTF-8,
 nesting depth 32, and rejects duplicate keys before PHP's decoder could silently drop them.
 
+## JSON Schema
+
+[`packages/core/resources/schemas/context-reference.schema.json`](https://github.com/axiomasoft/tenant/blob/main/packages/core/resources/schemas/context-reference.schema.json)
+describes the envelope for external producers (JSON Schema 2020-12). It states the necessary conditions: byte
+limits are character limits there, and `isolationId` normalization is not expressible. A test checks the
+schema and `ContextReference` against the same valid and invalid envelopes, so they cannot drift silently.
+
 ## Compatibility
 
 The schema name is the version. A change that existing workers cannot read needs a new schema name and

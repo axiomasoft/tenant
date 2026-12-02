@@ -6,11 +6,11 @@ decision and pull request. When one is done, delete it here and, if it changes a
 
 ## Reliability
 
-### P1. Self-contained integration job in CI
-The worker-poison, PHP-FPM and Redis-session behaviour is covered by unit tests with fakes only. Add a CI
-job that starts PHP-FPM and Redis as services and asserts that a poisoned worker exits with status 70 (or
-is killed under FPM) and that no job is acknowledged.
-*Risk:* slower, more flaky CI. *Benefit:* the most important fail-stop path is tested for real.
+### P1. FPM and Redis integration job in CI
+Real-process tests now cover the CLI and queue worker half of the fail-stop path (exit status 70, no job
+acknowledged). Still untested for real: the SIGKILL under PHP-FPM and Redis-backed sessions. Add a CI job
+with PHP-FPM and Redis as services that asserts both.
+*Risk:* slower, more flaky CI. *Benefit:* the remaining fail-stop path is tested for real.
 
 ### P2. Template and cluster statuses
 Resource and operation statuses are enums with CHECK constraints and trigger-enforced transition tables.
@@ -38,12 +38,13 @@ whole until a concrete change needs one of the halves.
 
 ## Tooling
 
-### P9. Restore the configuration schema check
+### P9. Generated configuration schema
 `packman config-schema` cannot express the `string|list<string>|null` union of `database_search_path`, so
-the generated schema was wrong and the check was removed. The hand-written
-`packages/laravel/resources/schemas/config.schema.json` is kept. Restore the check once Packman supports
-unions.
+the hand-written `packages/laravel/resources/schemas/config.schema.json` is kept; a test pins its keys,
+facility keys, `runtime_profile` enum and defaults to `config/tenant.php` and `RuntimeProfile`. Switch to
+generation once Packman supports unions.
 
-### P10. Contract schemas and wire documentation
-The previous JSON schemas for contracts were removed with the old documentation. If external producers
-need them, generate them from the value objects rather than writing them by hand.
+### P10. Schemas for the other contracts
+`ContextReference` has a JSON Schema checked against the class by a test. Archive manifests and receipts
+have none; if external producers need them, write each schema with the same kind of parity test rather
+than by hand alone.
