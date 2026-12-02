@@ -8,6 +8,7 @@ use LogicException;
 use Packman\Attributes\Spi;
 use Packman\Attributes\SpiKind;
 use Tenant\Contracts\Runtime\ParticipantFactory;
+use Tenant\Enums\ParticipantStage;
 use Tenant\Internal\Validation\ArraySnapshot;
 
 #[Spi(kind: SpiKind::Call, since: '1.0')]
@@ -35,7 +36,7 @@ final readonly class ParticipantDeclaration
      * @param  list<string>  $before
      * @param  list<string>  $after
      */
-    public function __construct(public string $id, public int $spiVersion, public string $stage, array $provides, array $requires, array $exclusiveSlots, array $before, array $after, public ?string $replaces, public ParticipantFactory $factory)
+    public function __construct(public string $id, public int $spiVersion, public ParticipantStage $stage, array $provides, array $requires, array $exclusiveSlots, array $before, array $after, public ?string $replaces, public ParticipantFactory $factory)
     {
         $this->provides = ArraySnapshot::copy($provides);
         $this->requires = ArraySnapshot::copy($requires);

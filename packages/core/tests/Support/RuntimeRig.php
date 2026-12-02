@@ -33,6 +33,7 @@ use Tenant\Data\Runtime\FrameToken;
 use Tenant\Data\Runtime\RuntimeObservation;
 use Tenant\Data\Verification\BindingExpectation;
 use Tenant\Enums\IsolationMode;
+use Tenant\Enums\ParticipantStage;
 use Tenant\Exceptions\Context\SelectionLost;
 use Tenant\Exceptions\TenantFailure;
 use Tenant\Runtime\SafeTenantRuntime;
@@ -182,7 +183,7 @@ final class RuntimeRig
         return $this->tenant->enter(self::selection($id), self::purpose());
     }
 
-    public function declaration(string $id, string $stage = '', array $provides = [], array $requires = [], array $slots = [], array $before = [], array $after = [], ?string $replaces = null, int $spi = 1): ParticipantDeclaration
+    public function declaration(string $id, ?ParticipantStage $stage = null, array $provides = [], array $requires = [], array $slots = [], array $before = [], array $after = [], ?string $replaces = null, int $spi = 1): ParticipantDeclaration
     {
         $factory = new class($this, $id) implements ParticipantFactory
         {
@@ -197,7 +198,7 @@ final class RuntimeRig
             }
         };
 
-        return new ParticipantDeclaration('acme:'.$id, $spi, $stage ?: (str_starts_with($id, 'h') ? 'product' : 'resource'), $provides, $requires, $slots, $before, $after, $replaces, $factory);
+        return new ParticipantDeclaration('acme:'.$id, $spi, $stage ?? (str_starts_with($id, 'h') ? ParticipantStage::Product : ParticipantStage::Resource), $provides, $requires, $slots, $before, $after, $replaces, $factory);
     }
 }
 

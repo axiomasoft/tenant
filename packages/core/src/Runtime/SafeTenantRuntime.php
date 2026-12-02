@@ -30,6 +30,7 @@ use Tenant\Data\Runtime\RuntimeObservation;
 use Tenant\Data\Verification\BindingVerificationInput;
 use Tenant\Enums\ContextKind;
 use Tenant\Enums\IsolationMode;
+use Tenant\Enums\ParticipantStage;
 use Tenant\Exceptions\Context\ContextDenied;
 use Tenant\Exceptions\Context\ContextRestoreFailed;
 use Tenant\Exceptions\Context\ContextSwitchFailed;
@@ -168,7 +169,7 @@ final class SafeTenantRuntime implements TenantRuntime
             $phase = new TransitionContext($resolved->context, $resolved->facets);
             $bindingVerified = false;
             foreach ($this->composition->participants as $declaration) {
-                if ($declaration->stage === 'product' && ! $bindingVerified) {
+                if ($declaration->stage === ParticipantStage::Product && ! $bindingVerified) {
                     $this->verifyBinding($selection, $resolved);
                     $bindingVerified = true;
                 }

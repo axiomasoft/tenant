@@ -21,6 +21,7 @@ use Tenant\Data\Context\Selection;
 use Tenant\Data\Verification\BindingExpectation;
 use Tenant\Enums\ContextKind;
 use Tenant\Enums\IsolationMode;
+use Tenant\Enums\ParticipantStage;
 use Tenant\Tenant;
 
 require_once __DIR__.'/SingleHost.php';
@@ -80,9 +81,9 @@ function pluginScenario(): void
     };
     $cap = new CapabilityId('acme:feature');
     $builder = new CompositionBuilder;
-    $builder->register(new ParticipantDeclaration('tenant:database/default', 1, 'resource', [$cap], [], ['tenant:database/default'], [], [], null, $factory));
-    $builder->register(new ParticipantDeclaration('acme:database', 1, 'resource', [$cap], [], ['tenant:database/default'], [], [], 'tenant:database/default', $factory));
-    $builder->register(new ParticipantDeclaration('acme:consumer', 1, 'product', [], [$cap], [], [], [], null, $factory));
+    $builder->register(new ParticipantDeclaration('tenant:database/default', 1, ParticipantStage::Resource, [$cap], [], ['tenant:database/default'], [], [], null, $factory));
+    $builder->register(new ParticipantDeclaration('acme:database', 1, ParticipantStage::Resource, [$cap], [], ['tenant:database/default'], [], [], 'tenant:database/default', $factory));
+    $builder->register(new ParticipantDeclaration('acme:consumer', 1, ParticipantStage::Product, [], [$cap], [], [], [], null, $factory));
     verify($builder->compile()->orderedIds === ['acme:database', 'acme:consumer'], 'replacement and capability dependency');
     $delegate = new class implements ContextResolver
     {
@@ -105,7 +106,7 @@ function pluginScenario(): void
         }
     };
     $host = new CompositionBuilder([], [['id' => 'acme:resolver', 'slot' => 'tenant:resolver/default', 'spiVersion' => 1, 'service' => $decorator, 'capabilities' => ['acme:resolver']]]);
-    $host->register(new ParticipantDeclaration('acme:consumer', 1, 'resource', [], [new CapabilityId('acme:resolver')], [], [], [], null, $factory));
+    $host->register(new ParticipantDeclaration('acme:consumer', 1, ParticipantStage::Resource, [], [new CapabilityId('acme:resolver')], [], [], [], null, $factory));
     $compiled = $host->compile();
     $resolved = $compiled->services['tenant:resolver/default'];
     verify($resolved === $decorator && $decorator->resolve(Selection::central(new ProfileRef('central', 1)), new Purpose('acme:install'))->context->kind === ContextKind::Central && $decorator->calls === 1, 'decorator');

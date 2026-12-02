@@ -32,6 +32,7 @@ use Tenant\Data\Verification\BindingVerificationInput;
 use Tenant\Data\Verification\VerifiedBinding;
 use Tenant\Enums\ContextKind;
 use Tenant\Enums\IsolationMode;
+use Tenant\Enums\ParticipantStage;
 use Tenant\Exceptions\Context\ContextRestoreFailed;
 use Tenant\Exceptions\Context\SelectionLost;
 use Tenant\Exceptions\TenantFailure;
@@ -302,9 +303,9 @@ final class Scenarios
     {
         $cap = new CapabilityId('acme:feature');
         $builder = new CompositionBuilder(RuntimeRig::profiles());
-        $builder->register($r->declaration('old', 'resource', [$cap], [], ['acme:slot']));
-        $builder->register($r->declaration('plugin', 'resource', [$cap], [], ['acme:slot'], replaces: 'acme:old'));
-        $builder->register($r->declaration('host', 'product', requires: [$cap]));
+        $builder->register($r->declaration('old', ParticipantStage::Resource, [$cap], [], ['acme:slot']));
+        $builder->register($r->declaration('plugin', ParticipantStage::Resource, [$cap], [], ['acme:slot'], replaces: 'acme:old'));
+        $builder->register($r->declaration('host', ParticipantStage::Product, requires: [$cap]));
         $compiled = $builder->compile();
         Check::same($compiled->orderedIds, ['acme:plugin', 'acme:host']);
         $delegate = $r->resolver;
@@ -421,7 +422,7 @@ final class Scenarios
     public static function order(RuntimeRig $r): void
     {
         $cap = new CapabilityId('acme:feature');
-        $parts = [$r->declaration('a', 'resource', [$cap]), $r->declaration('b', 'resource', requires: [$cap]), $r->declaration('c', 'product')];
+        $parts = [$r->declaration('a', ParticipantStage::Resource, [$cap]), $r->declaration('b', ParticipantStage::Resource, requires: [$cap]), $r->declaration('c', ParticipantStage::Product)];
         foreach ([[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] as $permutation) {
             $b = new CompositionBuilder(RuntimeRig::profiles());
             foreach ($permutation as $i) {
@@ -446,8 +447,8 @@ final class Scenarios
             'dependency_cycle' => [$r->declaration('a', after: ['acme:b']), $r->declaration('b', after: ['acme:a'])],
             'incompatible_spi' => [$r->declaration('a', spi: 2)],
             'replacement_target_missing' => [$r->declaration('a', replaces: 'acme:absent')],
-            'replacement_incompatible' => [$r->declaration('a', 'resource', [$cap]), $r->declaration('b', 'product', [$cap], replaces: 'acme:a')],
-            'invalid_stage_order' => [$r->declaration('a', 'product', before: ['acme:b']), $r->declaration('b', 'resource')],
+            'replacement_incompatible' => [$r->declaration('a', ParticipantStage::Resource, [$cap]), $r->declaration('b', ParticipantStage::Product, [$cap], replaces: 'acme:a')],
+            'invalid_stage_order' => [$r->declaration('a', ParticipantStage::Product, before: ['acme:b']), $r->declaration('b', ParticipantStage::Resource)],
             'duplicate_implementation' => [$r->declaration('a'), $r->declaration('a')],
         ];
         $before = $r->trace;

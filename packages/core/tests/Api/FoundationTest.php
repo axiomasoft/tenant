@@ -21,6 +21,7 @@ use Tenant\Data\Context\Selection;
 use Tenant\Data\Verification\BindingExpectation;
 use Tenant\Enums\ContextKind;
 use Tenant\Enums\IsolationMode;
+use Tenant\Enums\ParticipantStage;
 use Tenant\Exceptions\TenantFailure;
 
 function declaration(string $id, array $provides = [], array $requires = [], array $slots = [], ?string $replaces = null): ParticipantDeclaration
@@ -42,7 +43,7 @@ function declaration(string $id, array $provides = [], array $requires = [], arr
         }
     };
 
-    return new ParticipantDeclaration($id, 1, 'resource', $provides, $requires, $slots, [], [], $replaces, $factory);
+    return new ParticipantDeclaration($id, 1, ParticipantStage::Resource, $provides, $requires, $slots, [], [], $replaces, $factory);
 }
 
 it('preserves identity bytes and rejects invalid or non-normalized input', function (): void {

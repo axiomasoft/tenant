@@ -1223,7 +1223,7 @@
                         },
                         {
                             "name": "stage",
-                            "type": "string",
+                            "type": "Tenant\\Enums\\ParticipantStage",
                             "by_reference": false,
                             "variadic": false,
                             "optional": false,
@@ -2689,6 +2689,32 @@
                 {
                     "name": "Central",
                     "value": "'central'"
+                }
+            ]
+        },
+        "Tenant\\Enums\\ParticipantStage": {
+            "kind": "enum",
+            "layer": "api",
+            "since": "1.0",
+            "final": true,
+            "readonly": false,
+            "abstract": false,
+            "extends": [],
+            "implements": [],
+            "uses": [],
+            "doc": [],
+            "methods": {},
+            "properties": {},
+            "constants": [],
+            "enum_backing": "string",
+            "enum_cases": [
+                {
+                    "name": "Resource",
+                    "value": "'resource'"
+                },
+                {
+                    "name": "Product",
+                    "value": "'product'"
                 }
             ]
         },

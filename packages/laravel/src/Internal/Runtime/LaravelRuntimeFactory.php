@@ -34,6 +34,7 @@ use Tenant\Data\Context\Selection;
 use Tenant\Data\Verification\BindingVerificationInput;
 use Tenant\Data\Verification\VerifiedBinding;
 use Tenant\Enums\IsolationMode;
+use Tenant\Enums\ParticipantStage;
 use Tenant\Exceptions\Context\ScopeRequired;
 use Tenant\Exceptions\TenantFailure;
 use Tenant\Exceptions\Verification\BindingMismatch;
@@ -100,7 +101,7 @@ final class LaravelRuntimeFactory
                     return $facility;
                 }
             };
-            $builder->register(new ParticipantDeclaration('tenant:'.$name, 1, 'resource', array_map(fn (string $id): CapabilityId => new CapabilityId($id), $capabilities), [], ['tenant:'.$name.'/default'], [], ! $physical || $name === 'database' ? [] : ['tenant:database'], null, $factory));
+            $builder->register(new ParticipantDeclaration('tenant:'.$name, 1, ParticipantStage::Resource, array_map(fn (string $id): CapabilityId => new CapabilityId($id), $capabilities), [], ['tenant:'.$name.'/default'], [], ! $physical || $name === 'database' ? [] : ['tenant:database'], null, $factory));
         }
         if ($app->bound('tenant.compose')) {
             $compose = $app->make('tenant.compose');

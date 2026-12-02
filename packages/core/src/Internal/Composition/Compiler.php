@@ -14,6 +14,7 @@ use Tenant\Contracts\Runtime\TenantRuntime;
 use Tenant\Contracts\Verification\BindingVerifier;
 use Tenant\Data\Composition\CapabilityId;
 use Tenant\Data\Composition\ParticipantDeclaration;
+use Tenant\Enums\ParticipantStage;
 use Tenant\Exceptions\TenantFailure;
 
 #[Internal]
@@ -69,9 +70,6 @@ final class Compiler
             }
             if ($d->spiVersion !== 1) {
                 throw new TenantFailure('incompatible_spi');
-            }
-            if (! in_array($d->stage, ['resource', 'product'], true)) {
-                throw new TenantFailure('invalid_stage_order');
             }
             $all[$d->id] = $d;
         }
@@ -137,7 +135,7 @@ final class Compiler
         }
         foreach ($all as $a => $one) {
             foreach ($all as $b => $two) {
-                if ($one->stage === 'resource' && $two->stage === 'product') {
+                if ($one->stage === ParticipantStage::Resource && $two->stage === ParticipantStage::Product) {
                     self::addEdge($edges, $all, $a, $b);
                 }
             }
@@ -225,7 +223,7 @@ final class Compiler
         if (! isset($all[$from], $all[$to])) {
             throw new TenantFailure('missing_dependency');
         }
-        if ($all[$from]->stage === 'product' && $all[$to]->stage === 'resource') {
+        if ($all[$from]->stage === ParticipantStage::Product && $all[$to]->stage === ParticipantStage::Resource) {
             throw new TenantFailure('invalid_stage_order');
         }
         $edges[$from][$to] = true;
