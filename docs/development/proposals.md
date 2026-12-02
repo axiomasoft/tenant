@@ -12,12 +12,10 @@ job that starts PHP-FPM and Redis as services and asserts that a poisoned worker
 is killed under FPM) and that no job is acknowledged.
 *Risk:* slower, more flaky CI. *Benefit:* the most important fail-stop path is tested for real.
 
-### P2. Resource state transition table
-The resource, operation and effect vocabularies are enums backed by CHECK constraints, and the postgres
-internals use the enum values instead of string literals. Template (`ready`) and cluster (`active`)
-statuses are still free strings with a single value each. What is left is one explicit transition table
-(which status may follow which) checked in one place instead of in each `UPDATE ... WHERE status = ?`.
-*Risk:* touches every catalog write. *Benefit:* illegal transitions become impossible to write.
+### P2. Template and cluster statuses
+Resource and operation statuses are enums with CHECK constraints and trigger-enforced transition tables.
+Template (`ready`) and cluster (`active`) statuses are still free strings with a single value each. Give
+them an enum and a CHECK only when a second state appears.
 
 ## Typing
 
@@ -34,8 +32,9 @@ whether to deprecate it before 2.0.
 ### P6. Split large classes
 Done for `SafeTenantRuntime` (selection, observation delivery and frame restoration in internal helpers)
 and for `GuardedFilesystem` (path policy in `StoragePaths`). `ProvisionJournal` (≈310 lines) and
-`RecoveryOperator` (≈280 lines) are cohesive transaction scripts; split them only together with the
-transition table from P2.
+`RecoveryOperator` (≈280 lines) are cohesive transaction scripts. The transition tables did not expose a
+natural seam in them (the writes stay conditional UPDATEs inside their transactions), so they are left
+whole until a concrete change needs one of the halves.
 
 ## Tooling
 
