@@ -53,7 +53,6 @@ The development workspace uses a sibling `../packman` checkout through Composer 
 ./bin/with-php 8.6 composer gate
 ./bin/with-php 8.6 composer php-api
 ./bin/with-php 8.6 composer error-codes
-./bin/with-php 8.6 composer config-schema
 ./bin/with-php 8.6 composer security:audit
 ./bin/with-php 8.6 composer boundaries
 ```

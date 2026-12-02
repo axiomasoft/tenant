@@ -1,30 +1,47 @@
-name: Setup PHP
-description: Install PHP 8.4, required extensions, and locked Composer dependencies.
+name: Setup PHP workspace
+description: Check out Packman, install PHP with the required extensions, and install the locked Composer dependencies.
+
+inputs:
+  php-version:
+    description: PHP minor version to install.
+    required: false
+    default: "8.6"
+  packman-ref:
+    description: Packman tag that the Composer path repositories resolve to.
+    required: false
+    default: v0.1.2
 
 runs:
   using: composite
   steps:
-    - name: Setup PHP
-      uses: shivammathur/setup-php@v2
+    # composer.json resolves axiomasoft/packman* from ../packman/packages/*.
+    - name: Check out Packman ${{ inputs.packman-ref }}
+      shell: bash
+      env:
+        PACKMAN_REF: ${{ inputs.packman-ref }}
+      run: git clone --quiet --depth 1 --branch "$PACKMAN_REF" https://github.com/axiomasoft/packman.git ../packman
+
+    - name: Set up PHP ${{ inputs.php-version }}
+      uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
       with:
-        php-version: "8.4"
+        php-version: ${{ inputs.php-version }}
         coverage: none
         tools: composer:v2
         extensions: bcmath, ctype, curl, dom, fileinfo, gd, gmp, intl, mbstring, pcntl, pdo_pgsql, pdo_sqlite, posix, sodium, sqlite3, tokenizer, xml, zip
         ini-values: memory_limit=2G, assert.exception=1
 
-    - name: Locate Composer cache
+    - name: Locate the Composer cache
       id: composer-cache
       shell: bash
       run: echo "files=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
 
-    - name: Cache Composer package downloads
-      uses: actions/cache@v6
+    - name: Cache Composer downloads
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.composer-cache.outputs.files }}
-        key: composer-files-${{ hashFiles('composer.lock') }}
-        restore-keys: composer-files-
+        key: composer-${{ runner.os }}-php${{ inputs.php-version }}-${{ hashFiles('composer.lock') }}
+        restore-keys: composer-${{ runner.os }}-php${{ inputs.php-version }}-
 
-    - name: Install monorepo dependencies
+    - name: Install locked dependencies
       shell: bash
       run: composer install --no-interaction --prefer-dist --no-progress --ansi

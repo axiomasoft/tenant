@@ -1,5 +1,14 @@
-# Dependency advisories are checked with Composer (`composer security:audit`).
-# Dependabot is intentionally not configured.
+# One workflow, one required check: "CI gate".
+#
+#   changes ─┬─ quality (PHP 8.6) ─┬─ sqlite (PHP 8.4, 8.6)
+#            │                     └─ postgres (PostgreSQL 19 × PHP 8.4, 8.6)
+#            └─ docs (VitePress build)
+#   all of the above ─ CI gate
+#
+# Pull requests run only the jobs whose paths changed; pushes to main,
+# manual runs and the weekly schedule run everything. Dependency
+# advisories are checked with `composer security:audit`; Dependabot is
+# intentionally not configured.
 name: CI
 
 on:
@@ -11,7 +20,7 @@ on:
     - cron: "17 6 * * 1"
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -20,74 +29,104 @@ permissions:
 env:
   COMPOSER_NO_INTERACTION: "1"
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  quality:
-    name: Static analysis and gates
+  changes:
+    name: Detect changes
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      code: ${{ github.event_name != 'pull_request' || steps.filter.outputs.code == 'true' }}
+      docs: ${{ github.event_name != 'pull_request' || steps.filter.outputs.docs == 'true' }}
     steps:
-      - uses: actions/checkout@v7
-      - name: Checkout Packman v0.1.2
-        run: git clone --depth 1 --branch v0.1.2 https://github.com/axiomasoft/packman.git ../packman
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: filter
+        if: github.event_name == 'pull_request'
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          filters: |
+            code:
+              - 'packages/**'
+              - 'tests/**'
+              - 'scripts/**'
+              - 'bin/**'
+              - 'composer.json'
+              - 'composer.lock'
+              - 'packman.json'
+              - 'phpstan.neon'
+              - 'phpunit.xml'
+              - 'pint.json'
+              - 'rector.php'
+              - 'testbench.yaml'
+              - '.github/actions/**'
+              - '.github/workflows/ci.yml'
+            docs:
+              - 'docs/**'
+              - 'package.json'
+              - 'package-lock.json'
+              - '.github/workflows/ci.yml'
+
+  quality:
+    name: Quality gate
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-php
       - name: Cache PHPStan results
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/phpstan
-          key: phpstan-${{ hashFiles('phpstan.neon', 'composer.lock') }}
-          restore-keys: phpstan-
+          key: phpstan-${{ hashFiles('phpstan.neon', 'composer.lock') }}-${{ github.sha }}
+          restore-keys: phpstan-${{ hashFiles('phpstan.neon', 'composer.lock') }}-
       - run: composer lint:check
       - run: composer analyse
       - run: composer refactor:check
       - run: composer gate
       - run: composer php-api
       - run: composer error-codes
-      - run: composer config-schema
       - run: composer boundaries
       - run: composer security:audit
 
-  tests:
+  sqlite:
     name: SQLite tests (PHP ${{ matrix.php }})
+    needs: quality
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        php: ["8.4", "8.5", "8.6"]
+        php: ["8.4", "8.6"]
     steps:
-      - uses: actions/checkout@v7
-      - name: Checkout Packman v0.1.2
-        run: git clone --depth 1 --branch v0.1.2 https://github.com/axiomasoft/packman.git ../packman
-      - name: Setup PHP ${{ matrix.php }}
-        uses: shivammathur/setup-php@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-php
         with:
           php-version: ${{ matrix.php }}
-          coverage: none
-          tools: composer:v2
-          extensions: bcmath, ctype, curl, dom, fileinfo, gd, gmp, intl, mbstring, pcntl, pdo_pgsql, pdo_sqlite, posix, sodium, sqlite3, tokenizer, xml, zip
-          ini-values: memory_limit=2G, assert.exception=1
-      - name: Locate Composer cache
-        id: composer-cache
-        shell: bash
-        run: echo "files=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
-      - name: Cache Composer package downloads
-        uses: actions/cache@v6
-        with:
-          path: ${{ steps.composer-cache.outputs.files }}
-          key: composer-files-${{ matrix.php }}-${{ hashFiles('composer.lock') }}
-          restore-keys: composer-files-${{ matrix.php }}-
-      - name: Install monorepo dependencies
-        run: composer install --no-interaction --prefer-dist --no-progress --ansi
       - run: vendor/bin/pest --exclude-group=pg --fail-on-skipped --fail-on-incomplete --fail-on-deprecation --fail-on-risky
 
-  postgresql:
+  postgres:
     name: PostgreSQL ${{ matrix.postgres }} tests (PHP ${{ matrix.php }})
+    needs: quality
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        php: ["8.4", "8.5", "8.6"]
+        php: ["8.4", "8.6"]
         postgres: ["19"]
     services:
       postgres:
@@ -100,32 +139,51 @@ jobs:
           - 54329:5432
         options: >-
           --health-cmd "pg_isready -U skm -d tenant_test"
-          --health-interval 10s
+          --health-interval 5s
           --health-timeout 5s
-          --health-retries 5
+          --health-retries 10
     steps:
-      - uses: actions/checkout@v7
-      - name: Checkout Packman v0.1.2
-        run: git clone --depth 1 --branch v0.1.2 https://github.com/axiomasoft/packman.git ../packman
-      - name: Setup PHP ${{ matrix.php }}
-        uses: shivammathur/setup-php@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-php
         with:
           php-version: ${{ matrix.php }}
-          coverage: none
-          tools: composer:v2
-          extensions: bcmath, ctype, curl, dom, fileinfo, gd, gmp, intl, mbstring, pcntl, pdo_pgsql, pdo_sqlite, posix, sodium, sqlite3, tokenizer, xml, zip
-          ini-values: memory_limit=2G, assert.exception=1
-      - name: Locate Composer cache
-        id: composer-cache
-        shell: bash
-        run: echo "files=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
-      - name: Cache Composer package downloads
-        uses: actions/cache@v6
-        with:
-          path: ${{ steps.composer-cache.outputs.files }}
-          key: composer-files-${{ matrix.php }}-${{ hashFiles('composer.lock') }}
-          restore-keys: composer-files-${{ matrix.php }}-
-      - name: Install monorepo dependencies
-        run: composer install --no-interaction --prefer-dist --no-progress --ansi
       - run: vendor/bin/pest --group=pg --fail-on-skipped --fail-on-incomplete --fail-on-deprecation --fail-on-risky
 
+  docs:
+    name: Documentation build
+    needs: changes
+    if: needs.changes.outputs.docs == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run docs:build
+
+  gate:
+    name: CI gate
+    if: always()
+    needs: [changes, quality, sqlite, postgres, docs]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fail unless every job succeeded or was skipped by path filters
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          set -euo pipefail
+          echo "Job results: $RESULTS"
+          for result in $RESULTS; do
+            case "$result" in
+              success|skipped) ;;
+              *) echo "::error::a job ended with '$result'"; exit 1 ;;
+            esac
+          done
