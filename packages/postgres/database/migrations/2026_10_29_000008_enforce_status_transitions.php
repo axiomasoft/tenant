@@ -21,7 +21,7 @@ return new class extends PackmanMigration
         'exported' => ['exporting', 'deleting', 'quarantined'],
         'deleting' => ['deleted', 'quarantined'],
         'deleted' => ['recovering', 'quarantined'],
-        'quarantined' => ['ready', 'recovering'],
+        'quarantined' => ['ready', 'recovering', 'exported', 'deleted'],
         'recovering' => ['quarantined'],
     ];
 

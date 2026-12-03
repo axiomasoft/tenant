@@ -55,6 +55,8 @@ stateDiagram-v2
     exported --> deleting
     provisioning --> deleting: unactivated drop
     deleting --> deleted
+    quarantined --> exported: verified archive
+    quarantined --> deleted: verified drop
     quarantined --> ready: reopen
     quarantined --> recovering
     deleted --> recovering

@@ -80,6 +80,21 @@ it('does not release cluster capacity when the drop has not been observed', func
     expect(DbRow::str($resource, 'status'))->toBe('quarantined');
 });
 
+it('settles a quarantined resource once the original physical outcome is verified', function (string $scenario, string $finalStatus): void {
+    $connection = DB::connection('pgsql');
+    $fixture = VerifiedDropCatalog::seed($connection, $scenario);
+    $resource = $connection->table('tenant_pg_resources')->where('id', VerifiedDropCatalog::ResourceId);
+    $resource->update(['status' => 'quarantined']);
+    $connection->table('tenant_pg_lifecycle_operations')->where('id', $fixture->operationId)
+        ->update(['status' => 'unknown', 'observed_effect' => 'quarantined']);
+
+    $receipt = $fixture->journal->reconcile($fixture->operation, $fixture->admission);
+
+    expect($receipt->status)->toBe(OperationStatus::Succeeded)
+        ->and($resource->value('status'))->toBe($finalStatus)
+        ->and(VerifiedDropCatalog::databaseCount($connection))->toBe($scenario === 'dropped' ? 0 : 1);
+})->with([['archived', 'exported'], ['dropped', 'deleted']]);
+
 it('rolls the publication back when cluster database_count is already zero', function (): void {
     $connection = DB::connection('pgsql');
     $fixture = VerifiedDropCatalog::seed($connection, 'dropped', 0);

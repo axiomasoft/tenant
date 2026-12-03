@@ -66,7 +66,7 @@ enum ResourceStatus: string
             self::Exported => [self::Exporting, self::Deleting, self::Quarantined],
             self::Deleting => [self::Deleted, self::Quarantined],
             self::Deleted => [self::Recovering, self::Quarantined],
-            self::Quarantined => [self::Ready, self::Recovering],
+            self::Quarantined => [self::Ready, self::Recovering, self::Exported, self::Deleted],
             self::Recovering => [self::Quarantined],
         };
     }
