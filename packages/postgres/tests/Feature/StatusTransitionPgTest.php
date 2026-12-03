@@ -10,7 +10,7 @@ use Packman\Testkit\Support\Database\TestDatabaseGuard;
 use Tenant\Postgres\Enums\OperationStatus;
 use Tenant\Postgres\Exceptions\ResourceQuarantined;
 use Tenant\Postgres\Internal\Database\ResourceStatus;
-use Tenant\Postgres\RecoveryOperator;
+use Tenant\Postgres\Internal\Recovery\RecoveryTarget;
 use Tenant\Postgres\Tests\Feature\TenantPostgresTestCase;
 use Tenant\Postgres\Tests\Support\VerifiedDropCatalog;
 
@@ -22,7 +22,7 @@ beforeEach(function (): void {
     DB::connection('pgsql')->statement('CREATE SCHEMA public');
     DB::purge('pgsql');
     $this->migrateSchemaSets(['axiomasoft/tenant-postgres:tenant-postgres'], 'pgsql');
-    $this->fixture = VerifiedDropCatalog::seed(DB::connection('pgsql'), 'archived');
+    VerifiedDropCatalog::seed(DB::connection('pgsql'), 'archived');
 });
 
 /** Places a row in $from without a real transition (the trigger is disabled only for this fixture), then tries $to. */
@@ -80,27 +80,26 @@ it('guards every operation table and the resource table with a transition trigge
     ]);
 });
 
-/** Calls the private recovery claim on a resource forced into $status. */
-function claimRecoveryFrom(VerifiedDropCatalog $fixture, string $status): object
+/** Attempts recovery using the snapshot read before an optional concurrent change. */
+function claimRecoveryFrom(string $status, array $changed = []): object
 {
     $connection = DB::connection('pgsql');
     $connection->statement('ALTER TABLE tenant_pg_resources DISABLE TRIGGER tenant_pg_resources_status_transition');
     $connection->table('tenant_pg_resources')->where('id', VerifiedDropCatalog::ResourceId)->update(['status' => $status]);
     $connection->statement('ALTER TABLE tenant_pg_resources ENABLE TRIGGER tenant_pg_resources_status_transition');
 
-    $class = new ReflectionClass(RecoveryOperator::class);
-    $operator = $class->newInstanceWithoutConstructor();
-    $class->getConstructor()?->invoke($operator, $connection, $fixture->journal, static fn (object $row): array => [], 'runtime_role');
-    $row = $connection->table('tenant_pg_resources')->where('id', VerifiedDropCatalog::ResourceId)->first();
-
-    $claim = $class->getMethod('claimRecoveryTarget');
-    $claim->invoke($operator, $row, 'inc:recovered', 'route:2', 'gen-2');
+    $resource = $connection->table('tenant_pg_resources')->where('id', VerifiedDropCatalog::ResourceId);
+    $row = $resource->firstOrFail();
+    if ($changed !== []) {
+        $resource->update($changed);
+    }
+    (new RecoveryTarget($connection))->claim($row, 'inc:recovered', 'route:2', 'gen-2');
 
     return $connection->table('tenant_pg_resources')->where('id', VerifiedDropCatalog::ResourceId)->first();
 }
 
 it('claims a recovery target only from quarantined, deleted or recovering resources', function (string $status): void {
-    $row = claimRecoveryFrom($this->fixture, $status);
+    $row = claimRecoveryFrom($status);
 
     expect($row->status)->toBe('recovering')
         ->and($row->incarnation)->toBe('inc:recovered')
@@ -108,5 +107,16 @@ it('claims a recovery target only from quarantined, deleted or recovering resour
 })->with(['quarantined', 'deleted', 'recovering']);
 
 it('refuses to claim a recovery target that is in service or in flight', function (string $status): void {
-    expect(fn (): object => claimRecoveryFrom($this->fixture, $status))->toThrow(ResourceQuarantined::class);
+    expect(fn (): object => claimRecoveryFrom($status))->toThrow(ResourceQuarantined::class);
 })->with(['ready', 'provisioning', 'pending', 'exporting', 'exported', 'deleting']);
+
+it('refuses a stale physical route when claiming recovery', function (string $column, string $value): void {
+    expect(fn (): object => claimRecoveryFrom('quarantined', [$column => $value]))->toThrow(ResourceQuarantined::class);
+    expect(DB::connection('pgsql')->table('tenant_pg_resources')->where('id', VerifiedDropCatalog::ResourceId)->value('incarnation'))
+        ->toBe(VerifiedDropCatalog::Incarnation);
+})->with([
+    ['cluster_id', '12345678-1234-4321-8123-123456789012'],
+    ['database_name', 'different_database'],
+    ['route_revision', 'different-revision'],
+    ['recovery_generation', 'different-generation'],
+]);

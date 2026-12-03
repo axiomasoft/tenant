@@ -29,6 +29,7 @@ use Tenant\Postgres\Internal\Database\ResourceStatus;
 use Tenant\Postgres\Internal\Lifecycle\LifecycleJournal;
 use Tenant\Postgres\Internal\Recovery\AnchorHistory;
 use Tenant\Postgres\Internal\Recovery\PhysicalFence;
+use Tenant\Postgres\Internal\Recovery\RecoveryTarget;
 
 /** Privileged operator control. Executes no pg_restore, CREATE, DROP, or automatic replay. */
 #[Api(since: '1.0')]
@@ -108,7 +109,7 @@ final readonly class RecoveryOperator
 
         return new PhysicalFence($this->catalog)->run($intent->targetDatabase, function (Closure $fence) use ($plan, $intent, $generation): ResourceRecovery {
             $row = $this->target($intent);
-            if (! in_array(DbRow::str($row, 'status'), [ResourceStatus::Deleted->value, ResourceStatus::Quarantined->value, ResourceStatus::Recovering->value], true)) {
+            if (! in_array(DbRow::str($row, 'status'), RecoveryTarget::ELIGIBLE, true)) {
                 throw new ResourceQuarantined('Target admission must be closed.');
             }
             $route = ($this->managementRoute)($row);
@@ -149,7 +150,7 @@ final readonly class RecoveryOperator
                 $revision = (string) Str::uuid7();
                 $rowRef = DbRow::str($row, 'resource_ref');
                 // Durable claim before the marker changes; partial completion stays quarantined.
-                $this->claimRecoveryTarget($row, $incarnation, $revision, $generation);
+                (new RecoveryTarget($this->catalog))->claim($row, $incarnation, $revision, $generation);
                 // Reuse the provisioning exact-marker CAS writer; restore is a different expected
                 // source marker, not a second stamping engine.
                 $writer = new MarkerWriter(new ConnectionFactory(new Container), $route, $this->runtimeRole, $generation, $marker, $fence);
@@ -209,26 +210,6 @@ final readonly class RecoveryOperator
                 $this->catalog->table('tenant_pg_resources')->whereNull('deleted_at')->update(['status' => ResourceStatus::Quarantined->value]);
                 $this->catalog->table('tenant_pg_control')->where('id', 1)->update(['recovery_generation' => $generation]);
             });
-        });
-    }
-
-    private function claimRecoveryTarget(object $row, string $incarnation, string $revision, string $generation): void
-    {
-        $this->catalog->transaction(function () use ($row, $incarnation, $revision, $generation): void {
-            $released = DbRow::bool($row, 'capacity_released');
-            $updated = $this->catalog->table('tenant_pg_resources')
-                ->where('resource_ref', DbRow::str($row, 'resource_ref'))
-                ->where('incarnation', DbRow::str($row, 'incarnation'))
-                ->where('capacity_released', $released)
-                ->whereIn('status', [ResourceStatus::Quarantined->value, ResourceStatus::Deleted->value, ResourceStatus::Recovering->value])
-                ->update(['status' => ResourceStatus::Recovering->value, 'incarnation' => $incarnation, 'route_revision' => $revision, 'recovery_generation' => $generation, 'capacity_released' => false]);
-            if ($updated !== 1) {
-                throw new ResourceQuarantined('Recovery target changed.');
-            }
-            if ($released && $this->catalog->table('tenant_pg_clusters')->where('id', DbRow::str($row, 'cluster_id'))
-                ->whereColumn('database_count', '<', 'capacity')->increment('database_count') !== 1) {
-                throw new ResourceQuarantined('Cluster capacity is unavailable for the recovery target.');
-            }
         });
     }
 
