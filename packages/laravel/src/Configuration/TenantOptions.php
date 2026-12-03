@@ -53,7 +53,7 @@ final readonly class TenantOptions implements OptionsFactory
             'facilities' => [],
             'storage_driver' => 'local',
             'shared' => [],
-            'runtime_profile' => 'laravel-pg-database',
+            'runtime_profile' => RuntimeProfile::PgDatabase->value,
             'database_search_path' => null,
         ], $config);
 
@@ -85,7 +85,7 @@ final readonly class TenantOptions implements OptionsFactory
         $runtimeProfile = is_string($config['runtime_profile']) ? RuntimeProfile::tryFrom($config['runtime_profile']) : null;
 
         if ($runtimeProfile === null) {
-            $validator->add(path: $path.'.runtime_profile', message: 'must be "laravel-pg-database" or "laravel-scoped"');
+            $validator->add(path: $path.'.runtime_profile', message: 'must be "'.implode('" or "', array_column(RuntimeProfile::cases(), 'value')).'"');
             $runtimeProfile = RuntimeProfile::PgDatabase;
         }
 

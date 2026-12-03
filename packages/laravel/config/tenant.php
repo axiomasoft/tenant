@@ -2,8 +2,10 @@
 
 declare(strict_types=1);
 
+use Tenant\Laravel\Enums\RuntimeProfile;
+
 return [
-    'runtime_profile' => 'laravel-pg-database',
+    'runtime_profile' => RuntimeProfile::PgDatabase->value,
     'central_connection' => 'central',
     /** @var string|list<string>|null */
     'database_search_path' => null,
