@@ -61,5 +61,11 @@ it('agrees with ContextReference on valid and invalid envelopes', function (stri
     yield 'too many extensions' => ['too many extensions', ['extensions' => array_map(static fn (int $i): array => ['type' => "acme:e{$i}", 'version' => 1, 'required' => false, 'refs' => ['k' => 'v']], range(1, 17))] + $tenant, false];
     yield 'extension without refs' => ['extension without refs', ['extensions' => [['type' => 'acme:city', 'version' => 1, 'required' => true, 'refs' => []]]] + $tenant, false];
     yield 'extension ref key uppercase' => ['extension ref key uppercase', ['extensions' => [['type' => 'acme:city', 'version' => 1, 'required' => true, 'refs' => ['City' => 'x']]]] + $tenant, false];
+    $extension = $tenant['extensions'][0];
+    yield 'invalid capability' => ['invalid capability', ['extensions' => [['type' => 'invalid'] + $extension]] + $tenant, false];
+    yield 'control character in isolation id' => ['control character in isolation id', ['isolationId' => "acme\n"] + $tenant, false];
+    yield 'control character in refs' => ['control character in refs', ['extensions' => [['refs' => ['city' => "a\x7fb"]] + $extension]] + $tenant, false];
+    yield 'trailing newline in profile' => ['trailing newline in profile', ['profileId' => "acme\n"] + $tenant, false];
+    yield 'duplicate extension' => ['duplicate extension', ['extensions' => [$extension, $extension]] + $tenant, false];
     yield 'extension extra key' => ['extension extra key', ['extensions' => [['type' => 'acme:city', 'version' => 1, 'required' => true, 'refs' => ['city' => 'x'], 'x' => 1]]] + $tenant, false];
 });

@@ -2,23 +2,24 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$id": "https://github.com/axiomasoft/tenant/schemas/context-reference/1",
     "title": "tenant.context/1",
-    "description": "Wire form of Tenant\\Data\\Context\\ContextReference. Necessary conditions only: byte limits are expressed as character limits, isolationId must additionally be NFC-normalized without control characters, and ContextReference remains the authority.",
+    "description": "Wire form of Tenant\\Data\\Context\\ContextReference. The runtime also enforces UTF-8 byte lengths, NFC isolation IDs, integer representations and uniqueness by extension type.",
     "type": "object",
     "required": ["schema", "mode", "profileId", "profileVersion", "extensions"],
     "additionalProperties": false,
     "properties": {
         "schema": {"const": "tenant.context/1"},
         "mode": {"enum": ["tenant", "single", "central"]},
-        "profileId": {"type": "string", "maxLength": 96, "pattern": "^[a-z][a-z0-9._-]*$"},
+        "profileId": {"type": "string", "maxLength": 96, "pattern": "^[a-z][a-z0-9._-]*(?![\\s\\S])"},
         "profileVersion": {"type": "integer", "minimum": 1, "maximum": 2147483647},
-        "namespace": {"type": "string", "maxLength": 48, "pattern": "^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$"},
-        "isolationId": {"type": "string", "minLength": 1, "maxLength": 96},
-        "resourceRef": {"type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$", "not": {"pattern": "://"}},
+        "namespace": {"type": "string", "maxLength": 48, "pattern": "^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*(?![\\s\\S])"},
+        "isolationId": {"type": "string", "minLength": 1, "maxLength": 96, "not": {"pattern": "[\u0000-\u001f\u007f]"}},
+        "resourceRef": {"type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*(?![\\s\\S])", "not": {"pattern": "://"}},
         "incarnation": {"$ref": "#/$defs/bindingPart"},
         "routeRevision": {"$ref": "#/$defs/bindingPart"},
         "extensions": {
             "type": "array",
             "maxItems": 16,
+            "uniqueItems": true,
             "items": {"$ref": "#/$defs/extension"}
         }
     },
@@ -43,21 +44,21 @@
         }
     ],
     "$defs": {
-        "bindingPart": {"type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"},
+        "bindingPart": {"type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*(?![\\s\\S])"},
         "extension": {
             "type": "object",
             "required": ["type", "version", "required", "refs"],
             "additionalProperties": false,
             "properties": {
-                "type": {"type": "string"},
+                "type": {"type": "string", "maxLength": 128, "pattern": "^[a-z][a-z0-9._-]*:[a-z][a-z0-9._/-]*(?![\\s\\S])"},
                 "version": {"type": "integer", "minimum": 1, "maximum": 2147483647},
                 "required": {"type": "boolean"},
                 "refs": {
                     "type": "object",
                     "minProperties": 1,
                     "maxProperties": 16,
-                    "propertyNames": {"maxLength": 48, "pattern": "^[a-z][a-zA-Z0-9]*$"},
-                    "additionalProperties": {"type": "string", "minLength": 1, "maxLength": 128}
+                    "propertyNames": {"maxLength": 48, "pattern": "^[a-z][a-zA-Z0-9]*(?![\\s\\S])"},
+                    "additionalProperties": {"type": "string", "minLength": 1, "maxLength": 128, "not": {"pattern": "[\u0000-\u001f\u007f]"}}
                 }
             }
         }

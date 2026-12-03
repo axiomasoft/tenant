@@ -33,7 +33,7 @@ In PHP, read the validated values from its typed properties (`mode`, `profile`, 
 | `resourceRef`, `incarnation`, `routeRevision` | string | `^[A-Za-z0-9][A-Za-z0-9._:/-]*$`, at most 128 bytes; `resourceRef` must not contain `://`. |
 | `extensions` | list | Up to 16 extensions, each type at most once. |
 
-Each extension has exactly `type` (string), `version` (int, 1 to 2147483647), `required` (bool) and
+Each extension has exactly `type` (a capability ID such as `acme:city`, up to 128 ASCII bytes), `version` (int, 1 to 2147483647), `required` (bool) and
 `refs`: 1 to 16 entries whose keys match `^[a-z][a-zA-Z0-9]*$` (at most 48 bytes) and whose values are
 1 to 128 bytes of UTF-8 without control characters.
 
@@ -55,9 +55,8 @@ nesting depth 32, and rejects duplicate keys before PHP's decoder could silently
 ## JSON Schema
 
 [`packages/core/resources/schemas/context-reference.schema.json`](https://github.com/axiomasoft/tenant/blob/main/packages/core/resources/schemas/context-reference.schema.json)
-describes the envelope for external producers (JSON Schema 2020-12). It states the necessary conditions: byte
-limits are character limits there, and `isolationId` normalization is not expressible. A test checks the
-schema and `ContextReference` against the same valid and invalid envelopes, so they cannot drift silently.
+describes the envelope for external producers (JSON Schema 2020-12). The schema checks the structure, identifier grammar and character counts. The codec and PHP constructor
+also enforce byte lengths, NFC normalization, integer representations and uniqueness by extension type.
 
 ## Compatibility
 
