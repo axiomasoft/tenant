@@ -15,7 +15,7 @@ use SessionUpdateTimestampHandlerInterface;
 final readonly class GuardedSessionHandler implements SessionHandlerInterface
 {
     /** @param Closure(): void $check */
-    public function __construct(public SessionHandlerInterface $delegate, private Closure $check) {}
+    public function __construct(private SessionHandlerInterface $delegate, private Closure $check) {}
 
     public function open(string $path, string $name): bool
     {

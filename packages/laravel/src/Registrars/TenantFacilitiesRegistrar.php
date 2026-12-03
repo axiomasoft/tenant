@@ -199,7 +199,7 @@ final class TenantFacilitiesRegistrar implements PackageRegistrar
                         throw new TenantFailure('facility_configuration');
                     }
 
-                    return new GuardedSessionHandler($fresh->getHandler(), $generation->checker());
+                    return $generation->guard($fresh->getHandler());
                 });
             }
 
@@ -207,7 +207,7 @@ final class TenantFacilitiesRegistrar implements PackageRegistrar
 
             foreach (FrameworkConfig::stores($sessions) as $store) {
                 if (! $store->getHandler() instanceof GuardedSessionHandler) {
-                    $store->setHandler(new GuardedSessionHandler($store->getHandler(), $generation->checker()));
+                    $store->setHandler($generation->guard($store->getHandler()));
                 }
             }
         }

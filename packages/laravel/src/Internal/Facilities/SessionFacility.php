@@ -34,8 +34,7 @@ final readonly class SessionFacility implements Facility
         $state->put('cache', is_string($name) ? $this->config->get('cache.stores.'.$name) : null);
         $handlers = [];
         foreach (FrameworkConfig::stores($this->sessions) as $key => $store) {
-            $handler = $store->getHandler();
-            $handlers[$key] = $handler instanceof GuardedSessionHandler ? $handler->delegate : $handler;
+            $handlers[$key] = $store->getHandler();
         }
         $state->put('handlers', $handlers);
         $attributes = [];
@@ -134,7 +133,7 @@ final readonly class SessionFacility implements Facility
     {
         foreach (FrameworkConfig::stores($this->sessions) as $name => $store) {
             $handler = $handlers[$name] ?? $this->freshHandler($name);
-            $store->setHandler(new GuardedSessionHandler($handler, $this->generation->checker()));
+            $this->generation->install($store, $handler);
         }
         // Drivers resolved later are built from the current session config and wrapped by provider.
     }
