@@ -58,29 +58,36 @@ Refuse values your package cannot represent; truncating or casting identities ca
 ## Example: state that changes on activation
 
 When your package keeps process state that must follow the tenant, register a `product`-stage
-participant. It runs after the binding is verified.
+participant. It runs after the binding is verified. In this example the host binds a
+`LocaleSettings` service whose `localeFor(ContextState $state): string` returns the locale for a context.
 
 ```php
-final class LocaleFacility implements Facility
+final readonly class LocaleFacility implements Facility
 {
+    public function __construct(private LocaleSettings $settings) {}
+
     public function prepare(PhaseContext $context, FrameState $state): void
     {
-        $state->put('previous', Locale::current());
+        $state->put('previous', \Locale::getDefault());
     }
 
     public function activate(PhaseContext $context, FrameState $state): void
     {
-        Locale::set($this->settings->localeFor($context->candidate()));
+        \Locale::setDefault($this->settings->localeFor($context->candidate()));
     }
 
     public function restore(RestoreContext $context, FrameState $state): void
     {
-        Locale::set($state->get('previous'));
+        $previous = $state->get('previous');
+        if (! is_string($previous)) {
+            throw new RuntimeException('Missing locale snapshot.');
+        }
+        \Locale::setDefault($previous);
     }
 
     public function verify(RestoreContext $context, FrameState $state): void
     {
-        if (Locale::current() !== $state->get('previous')) {
+        if (\Locale::getDefault() !== $state->get('previous')) {
             throw new RuntimeException('Locale was not restored.');
         }
     }

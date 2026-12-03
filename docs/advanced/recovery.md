@@ -17,6 +17,9 @@ admission: bindings fail and operations refuse to run until an operator reconcil
 
 ## Steps
 
+Read the target resource reference, incarnation, cluster ID and database name from the owner catalog
+before admitting the plan. The example uses those values from a `ResourceSnapshot`.
+
 ```php
 $operator = $owner->recoveryOperator();
 
@@ -24,10 +27,10 @@ $plan = $operator->admit(new RecoveryIntent(
     kind: RecoveryKind::Restore,         // or RecoveryKind::Clone
     archiveRef: $exportRef,
     archiveHash: $sha256,                // the archive's SHA-256, 64 hex characters
-    targetResourceRef: 'pg:…',
-    targetIncarnation: '…',
-    targetClusterId: 'main',
-    targetDatabase: 'tenant_…',
+    targetResourceRef: $target->resourceRef,
+    targetIncarnation: $target->incarnation,
+    targetClusterId: $target->clusterId,
+    targetDatabase: $target->databaseName,
     purpose: 'recovery:restore',
 ), $admission);
 
