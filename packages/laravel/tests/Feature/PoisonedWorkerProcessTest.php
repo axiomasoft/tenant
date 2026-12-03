@@ -41,16 +41,10 @@ function runBoundaryChild(string $body): array
 
         PHP;
     $script = str_replace('__AUTOLOAD__', var_export($autoload, true), $preamble).$body."\necho 'survived';\n";
-    $file = tempnam(sys_get_temp_dir(), 'tenant-boundary-');
-    file_put_contents($file, $script);
-    try {
-        $process = new Process([PHP_BINARY, '-d', 'display_errors=0', $file]);
-        $process->run();
+    $process = new Process([PHP_BINARY, '-d', 'display_errors=0'], input: $script, timeout: 10);
+    $process->run();
 
-        return ['exit' => $process->getExitCode(), 'stdout' => $process->getOutput(), 'stderr' => $process->getErrorOutput()];
-    } finally {
-        unlink($file);
-    }
+    return ['exit' => $process->getExitCode(), 'stdout' => $process->getOutput(), 'stderr' => $process->getErrorOutput()];
 }
 
 it('exits with status 70 when a poisoned runtime reaches the process boundary', function (): void {
@@ -75,22 +69,29 @@ it('lets a worker continue when the runtime is not poisoned', function (): void 
     expect(runBoundaryChild($healthy))->toMatchArray(['exit' => 0, 'stdout' => 'survived']);
 });
 
-it('stops a poisoned worker before the queue job is acknowledged', function (): void {
+it('acknowledges a registered job only after a healthy restore', function (bool $poison): void {
     $queue = <<<'PHP'
         $codec = new class implements ContextCodec {
             public function encode(ContextReference $reference): string { return ''; }
             public function decode(string $json): ContextReference { throw new LogicException; }
         };
-        $registry = new QueueRegistry([], [], [], [], str_repeat('k', 32), new ProfileRef('central', 1));
-        $boundary = new QueueContextBoundary($poisoned, $codec, $registry, new ProcessBoundary($poisoned));
-        $job = new class(new Container, '{}', 'sync', 'default') extends SyncJob {
+        $runtime = new class implements TenantRuntime {
+            public bool $poisoned = false;
+            public function current(): ContextState { return $this->poisoned ? throw new RuntimePoisoned : ContextState::central(); }
+            public function enter(Selection $selection, Purpose $purpose): FrameToken { return new FrameToken; }
+            public function run(Selection $selection, Purpose $purpose, Closure $callback): mixed { throw new LogicException; }
+            public function restore(FrameToken $token): void { echo 'restored;'; $this->poisoned = __POISON__; }
+        };
+        $registry = new QueueRegistry([], [], [], [], str_repeat('k', 32), new ProfileRef('central', 1), ['CentralJob@fire']);
+        $boundary = new QueueContextBoundary($runtime, $codec, $registry, new ProcessBoundary($runtime));
+        $job = new class(new Container, '{"job":"CentralJob@fire"}', 'sync', 'default') extends SyncJob {
             public function delete(): void { echo 'ACKED'; parent::delete(); }
         };
+        $boundary->processing($job);
         $boundary->finished($job, true);
         PHP;
-    $result = runBoundaryChild($queue);
+    $result = runBoundaryChild(str_replace('__POISON__', $poison ? 'true' : 'false', $queue));
 
-    expect($result['exit'])->toBe(70)
-        ->and($result['stdout'])->not->toContain('ACKED')
-        ->and($result['stdout'])->not->toContain('survived');
-});
+    expect($result['exit'])->toBe($poison ? 70 : 0)
+        ->and($result['stdout'])->toBe($poison ? 'restored;' : 'restored;ACKEDsurvived');
+})->with([true, false]);
