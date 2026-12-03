@@ -16,6 +16,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      quality_only:
+        description: Run the quality checks before scheduling a full matrix
+        type: boolean
+        default: false
   schedule:
     - cron: "17 6 * * 1"
 
@@ -103,6 +108,7 @@ jobs:
   sqlite:
     name: SQLite tests (PHP ${{ matrix.php }})
     needs: quality
+    if: ${{ !inputs.quality_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -121,6 +127,7 @@ jobs:
   postgres:
     name: PostgreSQL ${{ matrix.postgres }} tests (PHP ${{ matrix.php }})
     needs: quality
+    if: ${{ !inputs.quality_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -154,7 +161,7 @@ jobs:
   docs:
     name: Documentation build
     needs: changes
-    if: needs.changes.outputs.docs == 'true'
+    if: needs.changes.outputs.docs == 'true' && !inputs.quality_only
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -169,7 +176,7 @@ jobs:
       - run: npm run docs:build
 
   gate:
-    name: CI gate
+    name: ${{ inputs.quality_only && 'Quality-only result' || 'CI gate' }}
     if: always()
     needs: [changes, quality, sqlite, postgres, docs]
     runs-on: ubuntu-latest

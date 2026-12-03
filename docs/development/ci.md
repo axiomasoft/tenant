@@ -15,7 +15,7 @@ flowchart LR
 
 | Job | Runs |
 | --- | --- |
-| Detect changes | On pull requests, `dorny/paths-filter` decides whether code or docs changed. Other events run everything. |
+| Detect changes | On pull requests, `dorny/paths-filter` decides whether code or docs changed. Full manual runs, pushes to main and scheduled runs select both paths. |
 | Quality gate | Pint, PHPStan (with a result cache), Rector dry run, Packman gate, PHP API and error-code checks, package boundaries, `composer audit`. |
 | SQLite tests | `pest --exclude-group=pg` on PHP 8.4 and 8.6. |
 | PostgreSQL tests | `pest --group=pg` against a `postgres:19` service on PHP 8.4 and 8.6. |
@@ -40,7 +40,8 @@ Validate the workflow locally with [`actionlint`](https://github.com/rhysd/actio
 ## Running CI by hand
 
 ```bash
-gh workflow run ci.yml --ref <branch>
+gh workflow run ci.yml --ref <branch> -F quality_only=true  # static checks and package contracts
+gh workflow run ci.yml --ref <branch>                      # full matrix and CI gate
 gh run watch
 gh run rerun <run-id> --failed   # rerun only the failed jobs
 ```
