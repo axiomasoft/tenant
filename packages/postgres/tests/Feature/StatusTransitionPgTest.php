@@ -120,3 +120,12 @@ it('refuses a stale physical route when claiming recovery', function (string $co
     ['route_revision', 'different-revision'],
     ['recovery_generation', 'different-generation'],
 ]);
+
+it('restamps eligible catalog rows that have no previous route revision or generation', function (): void {
+    DB::connection('pgsql')->table('tenant_pg_resources')->where('id', VerifiedDropCatalog::ResourceId)
+        ->update(['route_revision' => null, 'recovery_generation' => null]);
+    $row = claimRecoveryFrom('quarantined');
+
+    expect($row->route_revision)->toBe('route:2')
+        ->and($row->recovery_generation)->toBe('gen-2');
+});

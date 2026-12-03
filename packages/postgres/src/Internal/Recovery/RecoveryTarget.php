@@ -27,8 +27,8 @@ final readonly class RecoveryTarget
                 ->where('incarnation', DbRow::str($row, 'incarnation'))
                 ->where('cluster_id', DbRow::str($row, 'cluster_id'))
                 ->where('database_name', DbRow::str($row, 'database_name'))
-                ->where('route_revision', DbRow::str($row, 'route_revision'))
-                ->where('recovery_generation', DbRow::str($row, 'recovery_generation'))
+                ->where('route_revision', DbRow::optStr($row, 'route_revision'))
+                ->where('recovery_generation', DbRow::optStr($row, 'recovery_generation'))
                 ->where('capacity_released', $released)
                 ->whereIn('status', self::ELIGIBLE)
                 ->update(['status' => ResourceStatus::Recovering->value, 'incarnation' => $incarnation, 'route_revision' => $revision, 'recovery_generation' => $generation, 'capacity_released' => false]);
