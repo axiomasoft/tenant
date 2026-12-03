@@ -66,10 +66,7 @@ final readonly class RuntimePostgresBindingVerifier implements RuntimeConnection
                     $signedRoute->recoveryGeneration,
                 );
             } finally {
-                try {
-                    SchemaSearchPath::reset($pdo);
-                } catch (Throwable) {
-                }
+                SchemaSearchPath::resetQuietly($pdo);
                 $pdo = null;
             }
 

@@ -6,8 +6,8 @@ namespace Tenant\Postgres;
 
 use Packman\Attributes\Api;
 use Tenant\Exceptions\Context\UnsupportedProfile;
-use Tenant\Exceptions\OriginalOperationMissing;
-use Tenant\Exceptions\RecoveryUnsupported;
+use Tenant\Postgres\Exceptions\OriginalOperationMissing;
+use Tenant\Postgres\Exceptions\RecoveryUnsupported;
 use Tenant\Postgres\Internal\Claim\ClaimReceiptStore;
 use Tenant\Postgres\Internal\Claim\ClaimWithPool;
 use Tenant\Postgres\Internal\Claim\ProvisionJournal;

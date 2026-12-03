@@ -58,9 +58,12 @@ final readonly class BindingIsolationRig
         $this->maintenance = new PostgresBindingVerifier($connection, static fn (object $row): array => $route, maintenance: true);
     }
 
+    /** Forces any status for a fixture; the transition trigger is bypassed because this is not a real transition. */
     public function status(string $status): void
     {
+        $this->connection->statement('ALTER TABLE tenant_pg_resources DISABLE TRIGGER tenant_pg_resources_status_transition');
         $this->connection->table('tenant_pg_resources')->where('resource_ref', 'resource:binding-test')->update(['status' => $status]);
+        $this->connection->statement('ALTER TABLE tenant_pg_resources ENABLE TRIGGER tenant_pg_resources_status_transition');
     }
 
     public function close(): void

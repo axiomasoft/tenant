@@ -9,6 +9,7 @@ use InvalidArgumentException;
 use Packman\Attributes\Api;
 use PDO;
 use Stringable;
+use Throwable;
 
 /**
  * Validated PostgreSQL search_path value object rejecting control characters and pinning pg_temp strictly last.
@@ -120,6 +121,18 @@ final readonly class SchemaSearchPath implements Stringable
         }
 
         $connection->statement('RESET search_path');
+    }
+
+    /**
+     * Best-effort reset for cleanup paths: the connection is discarded right after, so a failed
+     * reset must not mask the original outcome.
+     */
+    public static function resetQuietly(PDO|Connection $connection): void
+    {
+        try {
+            self::reset($connection);
+        } catch (Throwable) {
+        }
     }
 
     public function __toString(): string

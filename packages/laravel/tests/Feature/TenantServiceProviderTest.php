@@ -32,6 +32,7 @@ use Tenant\Data\Context\Selection;
 use Tenant\Data\Verification\BindingExpectation;
 use Tenant\Data\Verification\BindingVerificationInput;
 use Tenant\Data\Verification\VerifiedBinding;
+use Tenant\Enums\ContextKind;
 use Tenant\Errors\Enums\TenantErrorCode;
 use Tenant\Exceptions\TenantFailure;
 use Tenant\Laravel\Configuration\TenantOptions;
@@ -89,7 +90,7 @@ it('wires TenantOptions, runtime singletons, ProblemRegistry, ConfigSectionRegis
         new Purpose('tenant:test'),
         static fn ($current) => $current,
     );
-    expect($state->kind)->toBe('central');
+    expect($state->kind)->toBe(ContextKind::Central);
 });
 
 it('runs TenantDoctorCheck via packman:doctor command', function (): void {

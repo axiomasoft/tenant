@@ -11,6 +11,7 @@ use Tenant\Contracts\Runtime\TenantRuntime;
 use Tenant\Data\Context\ContextReference;
 use Tenant\Data\Context\FrozenDispatch;
 use Tenant\Data\Context\Purpose;
+use Tenant\Enums\IsolationMode;
 use Tenant\Exceptions\TenantFailure;
 use Tenant\Laravel\Queue\ContextDispatcher;
 use Tenant\Laravel\Queue\QueueRegistry;
@@ -24,7 +25,7 @@ final readonly class LaravelContextDispatcher implements ContextDispatcher
 
     public function freezeTenant(ContextReference $reference, Purpose $purpose): FrozenDispatch
     {
-        if ($reference->envelope['mode'] === 'central') {
+        if ($reference->mode === IsolationMode::Central) {
             throw new TenantFailure('denied');
         }
         $this->codec->encode($reference);
@@ -35,7 +36,7 @@ final readonly class LaravelContextDispatcher implements ContextDispatcher
 
     public function freezeCentral(Purpose $purpose): FrozenDispatch
     {
-        return new FrozenDispatch(new ContextReference(['schema' => 'tenant.context/1', 'mode' => 'central', 'profileId' => $this->registry->centralProfile->id, 'profileVersion' => $this->registry->centralProfile->version, 'extensions' => []]), $purpose);
+        return new FrozenDispatch(new ContextReference(['schema' => 'tenant.context/1', 'mode' => IsolationMode::Central->value, 'profileId' => $this->registry->centralProfile->id, 'profileVersion' => $this->registry->centralProfile->version, 'extensions' => []]), $purpose);
     }
 
     public function enqueue(FrozenDispatch $intent, object $job): void

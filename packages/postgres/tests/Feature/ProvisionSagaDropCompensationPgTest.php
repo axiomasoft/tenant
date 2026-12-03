@@ -13,16 +13,12 @@ use Tenant\Data\Verification\BindingExpectation;
 use Tenant\Data\Verification\BindingVerificationInput;
 use Tenant\Data\Verification\VerifiedBinding;
 use Tenant\Exceptions\Context\ContextUnavailable;
-use Tenant\Exceptions\IdempotencyConflict;
-use Tenant\Exceptions\ResourceQuarantined;
 use Tenant\Exceptions\Verification\BindingMismatch;
 use Tenant\Exceptions\Verification\StaleIncarnation;
 use Tenant\Postgres\Admission;
 use Tenant\Postgres\ArchiveManifest;
-use Tenant\Postgres\Contracts\ArchiveStore as LegacyArchiveStoreAlias;
 use Tenant\Postgres\Contracts\Lifecycle\ArchiveStore;
 use Tenant\Postgres\Contracts\Lifecycle\RecoveryAnchor;
-use Tenant\Postgres\Contracts\RecoveryAnchor as LegacyRecoveryAnchorAlias;
 use Tenant\Postgres\Data\Binding\ClusterRoute;
 use Tenant\Postgres\Data\Binding\ClusterRouteCatalog;
 use Tenant\Postgres\Data\Binding\PhysicalAccess;
@@ -30,8 +26,13 @@ use Tenant\Postgres\Data\Provisioning\ClaimRequest;
 use Tenant\Postgres\Data\Provisioning\ResourceSnapshot;
 use Tenant\Postgres\Data\Provisioning\TemplateTrust;
 use Tenant\Postgres\DeleteIntent;
+use Tenant\Postgres\Enums\ObservedEffect;
+use Tenant\Postgres\Enums\OperationStatus;
+use Tenant\Postgres\Enums\RecoveryKind;
 use Tenant\Postgres\Exceptions\Claim\ClaimConflict;
 use Tenant\Postgres\Exceptions\Claim\ClaimUnavailable;
+use Tenant\Postgres\Exceptions\IdempotencyConflict;
+use Tenant\Postgres\Exceptions\ResourceQuarantined;
 use Tenant\Postgres\ExportIntent;
 use Tenant\Postgres\Internal\Binding\PostgresBindingVerifier;
 use Tenant\Postgres\Internal\Claim\ProvisionJournal;
@@ -234,7 +235,7 @@ function setupProvisioningCluster(
 
 function makeStatelessAnchor(): RecoveryAnchor
 {
-    return new class implements LegacyRecoveryAnchorAlias
+    return new class implements RecoveryAnchor
     {
         private string $generation = 'gen-1';
 
@@ -334,7 +335,7 @@ it('locks template database with ALLOW_CONNECTIONS=true, denies runtime role, an
             new OperationKey('saga', 'claim-locked-tpl'),
             $allow,
         );
-        expect($receipt->status)->toBe('succeeded');
+        expect($receipt->status)->toBe(OperationStatus::Succeeded);
 
         $resource = $catalog->table('tenant_pg_resources')->where('resource_ref', $receipt->resourceRef)->first();
         expect($resource)->not->toBeNull();
@@ -410,7 +411,7 @@ it('drops unactivated databases without an archive using PhysicalFence and WITH 
         $key1 = new OperationKey('saga', 'unactivated-1');
         $intent1 = new ProvisionIntent('host:unactivated-1', $env['clusterIds'][0], $env['templateId'], 1, $env['manifestHash'], []);
         $allocReceipt1 = $pool->allocate($intent1, $key1, $allow);
-        expect($allocReceipt1->status)->toBe('succeeded');
+        expect($allocReceipt1->status)->toBe(OperationStatus::Succeeded);
 
         $row1 = $catalog->table('tenant_pg_resources')->where('resource_ref', $allocReceipt1->resourceRef)->first();
         expect($row1)->not->toBeNull()
@@ -430,7 +431,7 @@ it('drops unactivated databases without an archive using PhysicalFence and WITH 
         );
 
         $dropReceipt = $owner->dropUnactivated($allocReceipt1->resourceRef, $allocReceipt1->incarnation, $key1, $allow, $oid1);
-        expect($dropReceipt->status)->toBe('succeeded')
+        expect($dropReceipt->status)->toBe(OperationStatus::Succeeded)
             ->and($catalog->selectOne('SELECT 1 FROM pg_database WHERE datname = ?', [$unactivatedDb1]))->toBeNull()
             ->and(DbRow::int($catalog->table('tenant_pg_clusters')->where('id', $env['clusterIds'][0])->first(), 'database_count'))->toBe(0);
 
@@ -511,7 +512,7 @@ it('drops unactivated databases without an archive using PhysicalFence and WITH 
             'status' => 'unknown',
             'attempt_generation' => 1,
             'receipt_version' => 1,
-            'observed_effect' => 'pending_compensation',
+            'observed_effect' => 'none',
             'cancel_requested' => false,
             'database_oid' => $oid2,
         ]);
@@ -519,7 +520,7 @@ it('drops unactivated databases without an archive using PhysicalFence and WITH 
         expect(fn (): OperationReceipt => $owner->dropUnactivated($allocReceipt2->resourceRef, $allocReceipt2->incarnation, $key2, $allow))
             ->toThrow(ContextUnavailable::class);
         $resumedReceipt = $owner->dropUnactivated($allocReceipt2->resourceRef, $allocReceipt2->incarnation, $key2, $allow, $oid2);
-        expect($resumedReceipt->status)->toBe('succeeded')
+        expect($resumedReceipt->status)->toBe(OperationStatus::Succeeded)
             ->and($resumedReceipt->operationId)->toBe($unknownOpId)
             ->and($catalog->selectOne('SELECT 1 FROM pg_database WHERE datname = ?', [$unactivatedDb2]))->toBeNull()
             ->and(DbRow::int($catalog->table('tenant_pg_clusters')->where('id', $env['clusterIds'][0])->first(), 'database_count'))->toBe(0);
@@ -528,7 +529,7 @@ it('drops unactivated databases without an archive using PhysicalFence and WITH 
         $key3 = new OperationKey('saga', 'activated-3');
         $intent3 = new ProvisionIntent('host:activated-3', $env['clusterIds'][0], $env['templateId'], 1, $env['manifestHash'], []);
         $activatedReceipt = $owner->claim($intent3, $key3, $allow);
-        expect($activatedReceipt->status)->toBe('succeeded');
+        expect($activatedReceipt->status)->toBe(OperationStatus::Succeeded);
 
         expect(fn (): OperationReceipt => $owner->dropUnactivated($activatedReceipt->resourceRef, $activatedReceipt->incarnation, $key3, $allow))
             ->toThrow(ResourceQuarantined::class);
@@ -630,7 +631,7 @@ it('requires original physical identity, queries anchorless compensation, and pr
 
         $dropReceipt = $owner->dropUnactivated($alloc2->resourceRef, $alloc2->incarnation, $key2, $allow, $expectedOid2);
         $dropRef = new OperationRef($key2->namespace, $dropReceipt->operationId, $dropReceipt->resourceRef, $dropReceipt->incarnation);
-        expect($dropReceipt->status)->toBe('succeeded')
+        expect($dropReceipt->status)->toBe(OperationStatus::Succeeded)
             ->and($owner->queryOperation($dropRef, $allow))->toEqual($dropReceipt)
             ->and($catalog->selectOne('SELECT 1 FROM pg_database WHERE datname = ?', [$db2]))->toBeNull()
             ->and(DbRow::int($catalog->table('tenant_pg_clusters')->where('id', $env['clusterIds'][0])->first(), 'database_count'))->toBe(1);
@@ -667,10 +668,10 @@ it('requires original physical identity, queries anchorless compensation, and pr
             $env['templateDatabase'],
             $allow,
         );
-        expect($acceptedReceipt3->status)->toBe('accepted');
+        expect($acceptedReceipt3->status)->toBe(OperationStatus::Accepted);
 
         $compReceipt3 = $owner->dropUnactivated($resRef3, $inc3, $key3, $allow);
-        expect($compReceipt3->status)->toBe('succeeded')
+        expect($compReceipt3->status)->toBe(OperationStatus::Succeeded)
             ->and($catalog->table('tenant_pg_provision_attempts')->where('id', $acceptedReceipt3->operationId)->value('status'))->toBe('cancelled')
             ->and(DbRow::str($catalog->table('tenant_pg_resources')->where('id', $resId3)->first(), 'status'))->toBe('deleted')
             ->and(DbRow::int($catalog->table('tenant_pg_clusters')->where('id', $env['clusterIds'][0])->first(), 'database_count'))->toBe(1);
@@ -685,7 +686,7 @@ it('requires original physical identity, queries anchorless compensation, and pr
         ))->toThrow(ClaimUnavailable::class);
         expect($catalog->selectOne('SELECT 1 FROM pg_database WHERE datname = ?', [$delayedDb3]))->toBeNull();
 
-        foreach (['before-drop-unactivated' => 'none', 'after-drop-unactivated' => 'dropped'] as $cancelAt => $effect) {
+        foreach (['before-drop-unactivated' => ObservedEffect::None, 'after-drop-unactivated' => ObservedEffect::Dropped] as $cancelAt => $effect) {
             $key = new OperationKey('saga', 'cancel-'.$cancelAt);
             $intent = new ProvisionIntent('host:cancel-'.$cancelAt, $env['clusterIds'][0], $env['templateId'], 1, $env['manifestHash'], []);
             $allocated = $pool->allocate($intent, $key, $allow);
@@ -698,11 +699,11 @@ it('requires original physical identity, queries anchorless compensation, and pr
             });
             $receipt = $compensation->dropUnactivated($allocated->resourceRef, $allocated->incarnation, $key, $allow, $oid);
             $ref = new OperationRef($key->namespace, $receipt->operationId, $receipt->resourceRef, $receipt->incarnation);
-            expect($receipt->status)->toBe('cancelled')
+            expect($receipt->status)->toBe(OperationStatus::Cancelled)
                 ->and($receipt->observedEffect)->toBe($effect)
                 ->and($owner->queryOperation($ref, $allow))->toEqual($receipt)
                 ->and($owner->dropUnactivated($allocated->resourceRef, $allocated->incarnation, $key, $allow, $oid))->toEqual($receipt)
-                ->and($catalog->selectOne('SELECT 1 FROM pg_database WHERE datname = ?', [$db]) === null)->toBe($effect === 'dropped');
+                ->and($catalog->selectOne('SELECT 1 FROM pg_database WHERE datname = ?', [$db]) === null)->toBe($effect === ObservedEffect::Dropped);
         }
     } finally {
         ($env['cleanup'])();
@@ -719,7 +720,7 @@ it('supports stateless implementations of legacy ArchiveStore and RecoveryAnchor
         $identity = SuiteDatabaseConnection::pgsqlIdentity();
 
         $anchor = makeStatelessAnchor();
-        $archives = new class implements LegacyArchiveStoreAlias
+        $archives = new class implements ArchiveStore
         {
             /** @var array<string, ArchiveManifest> */
             private array $objects = [];
@@ -795,7 +796,7 @@ it('supports stateless implementations of legacy ArchiveStore and RecoveryAnchor
             new OperationKey('lifecycle', 'claim-1'),
             $allow,
         );
-        expect($claimReceipt->status)->toBe('succeeded');
+        expect($claimReceipt->status)->toBe(OperationStatus::Succeeded);
 
         $resource = $catalog->table('tenant_pg_resources')->where('resource_ref', $claimReceipt->resourceRef)->first();
         $targetDatabase = DbRow::str($resource, 'database_name');
@@ -805,7 +806,7 @@ it('supports stateless implementations of legacy ArchiveStore and RecoveryAnchor
             new OperationKey('lifecycle', 'export-1'),
             $allow,
         );
-        expect($exportReceipt->status)->toBe('succeeded')
+        expect($exportReceipt->status)->toBe(OperationStatus::Succeeded)
             ->and($exportReceipt->exportRef)->not->toBeNull();
 
         $exportRef = $exportReceipt->exportRef;
@@ -813,20 +814,20 @@ it('supports stateless implementations of legacy ArchiveStore and RecoveryAnchor
         $manifest = $archives->recover($exportRef->exportId);
         expect($manifest)->toBeInstanceOf(ArchiveManifest::class)
             ->and($exportSummary->manifest?->sha256)->toBe($manifest->sha256)
-            ->and($owner->queryOperation(new OperationRef($exportRef->operation->namespace, $exportReceipt->operationId, $claimReceipt->resourceRef, $claimReceipt->incarnation), $allow)->status)->toBe('succeeded');
+            ->and($owner->queryOperation(new OperationRef($exportRef->operation->namespace, $exportReceipt->operationId, $claimReceipt->resourceRef, $claimReceipt->incarnation), $allow)->status)->toBe(OperationStatus::Succeeded);
 
         $deleteReceipt = $owner->requestDelete(
             new DeleteIntent($claimReceipt->resourceRef, $claimReceipt->incarnation, $exportRef, 'policy:retain-export'),
             new OperationKey('lifecycle', 'delete-1'),
             $allow,
         );
-        expect($deleteReceipt->status)->toBe('succeeded')
+        expect($deleteReceipt->status)->toBe(OperationStatus::Succeeded)
             ->and($catalog->selectOne('SELECT 1 FROM pg_database WHERE datname = ?', [$targetDatabase]))->toBeNull()
             ->and(DbRow::int($catalog->table('tenant_pg_clusters')->where('id', $env['clusterIds'][0])->first(), 'database_count'))->toBe(0);
 
         $plan = $owner->admitRecovery(
             new RecoveryIntent(
-                'restore',
+                RecoveryKind::Restore,
                 $exportRef,
                 $manifest->sha256,
                 $claimReceipt->resourceRef,
@@ -971,8 +972,8 @@ it('routes pooled runtime endpoints separately from direct management routes via
             new OperationKey('pool', 'claim-c2'),
             $allow,
         );
-        expect($receipt1->status)->toBe('succeeded')
-            ->and($receipt2->status)->toBe('succeeded');
+        expect($receipt1->status)->toBe(OperationStatus::Succeeded)
+            ->and($receipt2->status)->toBe(OperationStatus::Succeeded);
 
         $bindings = PostgresFactory::bindings($catalog, $pooledRuntimeRoute, $anchor, $catalogRoutes);
         $resolved2 = $bindings->resolve($receipt2->resourceRef);

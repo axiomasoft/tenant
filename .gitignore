@@ -1,17 +1,41 @@
+# Dependencies and generated output
 /vendor/
+/packages/*/vendor/
 /build/
+/.venv-contracts/
 /.phpunit.cache/
+/packages/*/.phpunit.cache/
+.phpunit.result.cache
+/composer.local.json
+/composer.local.lock
+/node_modules/
+/docs/.vitepress/dist/
+/docs/.vitepress/cache/
+
+# Local tool and agent working files
+/.agents/
 /.claude/
 /.codex/
+/.cursor/
+/.mcp.json
+/.mcp.json.example
+/.serena/
+/.swissknifeman/
+/skills-lock.json
 /.gemini/
+/.grok/
+/.aider*
+/.idea/
+/.vscode/
 /AGENTS.md
+/CLAUDE.md
+/GEMINI.md
 /review/
-.phpunit.result.cache
-/packages/*/vendor/
-/packages/*/.phpunit.cache/
+/notes/
+
+# OS and runtime leftovers
 .DS_Store
 *.sqlite
 *.sqlite-journal
 *.log
 __pycache__/
-/.venv-contracts/

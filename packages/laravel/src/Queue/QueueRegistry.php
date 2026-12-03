@@ -11,12 +11,10 @@ use Packman\Attributes\Api;
 use Packman\Config\Data\SecretRef;
 use SensitiveParameter;
 use Tenant\Data\Context\ContextReference;
-use Tenant\Data\Context\ExtensionRef;
-use Tenant\Data\Context\IsolationIdentity;
 use Tenant\Data\Context\ProfileRef;
 use Tenant\Data\Context\Purpose;
 use Tenant\Data\Context\Selection;
-use Tenant\Data\Verification\BindingExpectation;
+use Tenant\Enums\IsolationMode;
 use Tenant\Exceptions\TenantFailure;
 use Throwable;
 
@@ -105,59 +103,41 @@ final readonly class QueueRegistry
 
     public function selection(ContextReference $reference, ?string $handler = null): Selection
     {
-        $e = $reference->envelope;
-        if (! is_string($e['profileId']) || ! is_int($e['profileVersion']) || ! is_array($e['extensions'])) {
+        $p = $reference->profile;
+        $profile = $this->profiles[$p->id] ?? null;
+        if ($profile === null || $profile['version'] !== $p->version || ! in_array($reference->mode->value, $profile['modes'], true)) {
             throw new TenantFailure('unsupported_profile');
         }
-        $profile = $this->profiles[$e['profileId']] ?? null;
-        if ($profile === null || $profile['version'] !== $e['profileVersion'] || ! in_array($e['mode'], $profile['modes'], true)) {
-            throw new TenantFailure('unsupported_profile');
-        }
-        $p = new ProfileRef($e['profileId'], $e['profileVersion']);
-        if ($e['mode'] === 'central') {
+        if ($reference->mode === IsolationMode::Central) {
             return Selection::central($p);
         }
-        if (! in_array($e['namespace'], $this->namespaces, true)) {
+        $id = $reference->identity;
+        $binding = $reference->binding;
+        if ($id === null || $binding === null || ! in_array($id->namespace, $this->namespaces, true)) {
             throw new TenantFailure('denied');
         }
-        foreach (['namespace', 'isolationId', 'resourceRef', 'incarnation', 'routeRevision'] as $key) {
-            if (! is_string($e[$key])) {
-                throw new TenantFailure('denied');
-            }
-        }
         $refs = [];
-        foreach ($e['extensions'] as $row) {
-            if (! is_array($row) || ! is_string($row['type'] ?? null) || ! is_int($row['version'] ?? null) || ! is_bool($row['required'] ?? null) || ! is_array($row['refs'] ?? null)) {
-                throw new TenantFailure('unsupported_extension');
-            }
-            $registered = $this->extensions[$row['type']] ?? null;
-            $allowed = $registered !== null && $registered['version'] === $row['version'] && ($handler === null || in_array($row['type'].'/'.$row['version'], $this->handlers[$handler]['extensions'] ?? [], true));
+        foreach ($reference->extensions as $ref) {
+            $registered = $this->extensions[$ref->type] ?? null;
+            $allowed = $registered !== null && $registered['version'] === $ref->version && ($handler === null || in_array($ref->type.'/'.$ref->version, $this->handlers[$handler]['extensions'] ?? [], true));
             if (! $allowed) {
-                if ($row['required']) {
+                if ($ref->required) {
                     throw new TenantFailure('unsupported_extension');
                 }
 
                 continue;
             }
-            $keys = array_keys($row['refs']);
+            $keys = array_keys($ref->refs);
             $expected = $registered['refs'];
             sort($keys);
             sort($expected);
             if ($keys !== $expected) {
                 throw new TenantFailure('unsupported_extension');
             }
-            $fields = [];
-            foreach ($row['refs'] as $key => $value) {
-                if (! is_string($key) || ! is_string($value)) {
-                    throw new TenantFailure('unsupported_extension');
-                } $fields[$key] = $value;
-            }
-            $refs[] = new ExtensionRef($row['type'], $row['version'], $row['required'], $fields);
+            $refs[] = $ref;
         }
-        $id = new IsolationIdentity($e['namespace'], $e['isolationId']);
-        $binding = new BindingExpectation($e['resourceRef'], $e['incarnation'], $e['routeRevision']);
 
-        return $e['mode'] === 'single' ? Selection::single($id, $refs, $binding) : Selection::tenant($id, $p, $refs, $binding);
+        return $reference->mode === IsolationMode::Single ? Selection::single($id, $refs, $binding) : Selection::tenant($id, $p, $refs, $binding);
     }
 
     public function authorize(string $producer, string $handler, Purpose $purpose): void

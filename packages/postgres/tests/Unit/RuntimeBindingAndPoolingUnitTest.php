@@ -16,8 +16,6 @@ use Tenant\Contracts\Verification\RuntimeConnectionVerifier;
 use Tenant\Data\Verification\BindingExpectation;
 use Tenant\Data\Verification\BindingVerificationInput;
 use Tenant\Data\Verification\VerifiedBinding;
-use Tenant\Exceptions\OperationUnknown;
-use Tenant\Exceptions\ResourceQuarantined;
 use Tenant\Exceptions\Verification\BindingMismatch;
 use Tenant\Postgres\Admission;
 use Tenant\Postgres\Contracts\Lifecycle\RecoveryAnchor;
@@ -28,7 +26,11 @@ use Tenant\Postgres\Data\Binding\PhysicalAccess;
 use Tenant\Postgres\Data\Binding\SignedRouteDescriptor;
 use Tenant\Postgres\Data\Provisioning\ResourceSnapshot;
 use Tenant\Postgres\Data\Provisioning\TemplateTrust;
+use Tenant\Postgres\Enums\ObservedEffect;
+use Tenant\Postgres\Enums\OperationStatus;
+use Tenant\Postgres\Exceptions\OperationUnknown;
 use Tenant\Postgres\Exceptions\Provisioning\TemplateIntegrityException;
+use Tenant\Postgres\Exceptions\ResourceQuarantined;
 use Tenant\Postgres\Internal\Binding\PostgresBindingVerifier;
 use Tenant\Postgres\Internal\Database\SchemaCatalogueSerializer;
 use Tenant\Postgres\Internal\Database\TemplateClonePostgreSQLManager;
@@ -458,6 +460,9 @@ it('checks physical drop blockers and publishes anchorless compensation when abs
         $table->string('cluster_id');
         $table->string('database_name');
         $table->string('status');
+        $table->integer('receipt_version');
+        $table->string('observed_effect');
+        $table->boolean('cancel_requested')->default(false);
     });
     $schema->create('tenant_pg_operations', static function (Blueprint $table): void {
         $table->string('id')->primary();
@@ -520,6 +525,8 @@ it('checks physical drop blockers and publishes anchorless compensation when abs
         'cluster_id' => 'cluster-1',
         'database_name' => 'acc_unactivated',
         'status' => 'running',
+        'receipt_version' => 1,
+        'observed_effect' => 'none',
     ]);
 
     $admission = new Admission(static fn (string $purpose, string $target): bool => $target === 'pg:res-row-1');
@@ -552,8 +559,8 @@ it('checks physical drop blockers and publishes anchorless compensation when abs
 
         $receipt = $journal->dropUnactivated('pg:res-row-1', 'inc-1', $claimKey, $admission);
         $ref = new OperationRef($claimKey->namespace, $receipt->operationId, $receipt->resourceRef, $receipt->incarnation);
-        expect($receipt->status)->toBe('cancelled')
-            ->and($receipt->observedEffect)->toBe('dropped')
+        expect($receipt->status)->toBe(OperationStatus::Cancelled)
+            ->and($receipt->observedEffect)->toBe(ObservedEffect::Dropped)
             ->and($journal->query($ref, $admission))->toEqual($receipt)
             ->and($journal->dropUnactivated('pg:res-row-1', 'inc-1', $claimKey, $admission))->toEqual($receipt)
             ->and($conn->table('tenant_pg_clusters')->value('database_count'))->toBe(0)

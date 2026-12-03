@@ -5,9 +5,9 @@ use TenantTests\Scenarios;
 
 require_once __DIR__.'/../Support/Scenarios.php';
 
-it('STATE-05 executes original synthetic contract through default and decorator', function (): void {
+it('refuses handles and frames that outlive their scope', function (): void {
     foreach ([false, true] as $decorated) {
-        $result = Scenarios::execute('STATE-05', $decorated);
+        $result = Scenarios::run('lifetime', $decorated);
         expect($result['assertions'])->toBeGreaterThan(0);
     }
 });

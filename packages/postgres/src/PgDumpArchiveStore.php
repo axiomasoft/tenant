@@ -7,14 +7,14 @@ namespace Tenant\Postgres;
 use Closure;
 use Packman\Attributes\Api;
 use RuntimeException;
-use Tenant\Exceptions\ArchiveUnverified;
 use Tenant\Postgres\Contracts\Lifecycle\ArchiveStore;
+use Tenant\Postgres\Exceptions\ArchiveUnverified;
 use Tenant\Postgres\Internal\Database\DbRow;
 use Tenant\Postgres\Internal\Database\PostgresIdentifier;
 use Tenant\Postgres\Internal\Database\PostgresRoute;
 use Throwable;
 
-/** Native pg_dump writer+qualified verifier mechanism with durable original manifest and native PG tools. */
+/** Archive store backed by native pg_dump/pg_restore with a durable manifest that is verified before every restore. */
 #[Api(since: '1.0')]
 final readonly class PgDumpArchiveStore implements ArchiveStore
 {

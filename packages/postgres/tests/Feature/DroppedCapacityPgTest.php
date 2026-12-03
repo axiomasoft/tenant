@@ -5,6 +5,8 @@ declare(strict_types=1);
 use Illuminate\Support\Facades\DB;
 use Packman\Testkit\Support\Database\SuiteDatabaseConnection;
 use Packman\Testkit\Support\Database\TestDatabaseGuard;
+use Tenant\Postgres\Enums\ObservedEffect;
+use Tenant\Postgres\Enums\OperationStatus;
 use Tenant\Postgres\Exceptions\Claim\ClaimUnavailable;
 use Tenant\Postgres\Internal\Database\DbRow;
 use Tenant\Postgres\OperationReceipt;
@@ -30,8 +32,8 @@ it('returns database_count from 1 to 0 when a verified drop is published', funct
 
     $receipt = $fixture->journal->reconcile($fixture->operation, $fixture->admission);
 
-    expect($receipt->status)->toBe($cancelled ? 'cancelled' : 'succeeded')
-        ->and($receipt->observedEffect)->toBe('dropped')
+    expect($receipt->status)->toBe($cancelled ? OperationStatus::Cancelled : OperationStatus::Succeeded)
+        ->and($receipt->observedEffect)->toBe(ObservedEffect::Dropped)
         ->and($receipt->cancellationRequested)->toBe($cancelled)
         ->and(VerifiedDropCatalog::databaseCount($connection))->toBe(0)
         ->and(VerifiedDropCatalog::placeableClusterId($connection))->toBe(VerifiedDropCatalog::ClusterId);
@@ -58,8 +60,8 @@ it('does not release cluster capacity when the published effect is not a drop', 
 
     $receipt = $fixture->journal->reconcile($fixture->operation, $fixture->admission);
 
-    expect($receipt->status)->toBe('succeeded')
-        ->and($receipt->observedEffect)->toBe('archived')
+    expect($receipt->status)->toBe(OperationStatus::Succeeded)
+        ->and($receipt->observedEffect)->toBe(ObservedEffect::Archived)
         ->and(VerifiedDropCatalog::databaseCount($connection))->toBe(1)
         ->and(VerifiedDropCatalog::placeableClusterId($connection))->toBeNull();
 });
@@ -70,13 +72,28 @@ it('does not release cluster capacity when the drop has not been observed', func
 
     $receipt = $fixture->journal->reconcile($fixture->operation, $fixture->admission);
 
-    expect($receipt->status)->toBe('unknown')
-        ->and($receipt->observedEffect)->toBe('quarantined')
+    expect($receipt->status)->toBe(OperationStatus::Unknown)
+        ->and($receipt->observedEffect)->toBe(ObservedEffect::Quarantined)
         ->and(VerifiedDropCatalog::databaseCount($connection))->toBe(1);
     $resource = $connection->table('tenant_pg_resources')->where('id', VerifiedDropCatalog::ResourceId)->first();
     expect($resource)->not->toBeNull();
     expect(DbRow::str($resource, 'status'))->toBe('quarantined');
 });
+
+it('settles a quarantined resource once the original physical outcome is verified', function (string $scenario, string $finalStatus): void {
+    $connection = DB::connection('pgsql');
+    $fixture = VerifiedDropCatalog::seed($connection, $scenario);
+    $resource = $connection->table('tenant_pg_resources')->where('id', VerifiedDropCatalog::ResourceId);
+    $resource->update(['status' => 'quarantined']);
+    $connection->table('tenant_pg_lifecycle_operations')->where('id', $fixture->operationId)
+        ->update(['status' => 'unknown', 'observed_effect' => 'quarantined']);
+
+    $receipt = $fixture->journal->reconcile($fixture->operation, $fixture->admission);
+
+    expect($receipt->status)->toBe(OperationStatus::Succeeded)
+        ->and($resource->value('status'))->toBe($finalStatus)
+        ->and(VerifiedDropCatalog::databaseCount($connection))->toBe($scenario === 'dropped' ? 0 : 1);
+})->with([['archived', 'exported'], ['dropped', 'deleted']]);
 
 it('rolls the publication back when cluster database_count is already zero', function (): void {
     $connection = DB::connection('pgsql');

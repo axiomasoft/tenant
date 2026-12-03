@@ -29,16 +29,20 @@ use Tenant\Contracts\Verification\RuntimeConnectionVerifier;
 use Tenant\Data\Composition\CapabilityId;
 use Tenant\Data\Composition\ParticipantDeclaration;
 use Tenant\Data\Context\ContextState;
+use Tenant\Data\Context\ProfileRef;
 use Tenant\Data\Context\Purpose;
 use Tenant\Data\Context\Selection;
 use Tenant\Data\Verification\BindingVerificationInput;
 use Tenant\Data\Verification\VerifiedBinding;
+use Tenant\Enums\IsolationMode;
+use Tenant\Enums\ParticipantStage;
 use Tenant\Exceptions\Context\ScopeRequired;
 use Tenant\Exceptions\TenantFailure;
 use Tenant\Exceptions\Verification\BindingMismatch;
 use Tenant\Laravel\Configuration\TenantOptions;
 use Tenant\Laravel\Contracts\Facilities\ResourceScope;
 use Tenant\Laravel\Data\ResourceDescriptor;
+use Tenant\Laravel\Enums\RuntimeProfile;
 use Tenant\Laravel\Internal\Configuration\FrameworkConfig;
 use Tenant\Laravel\Internal\Facilities\CacheFacility;
 use Tenant\Laravel\Internal\Facilities\DatabaseFacility;
@@ -60,16 +64,16 @@ final class LaravelRuntimeFactory
         new FacilitiesValidator($configRepo, $options)->assertValid();
 
         $config = new FrameworkConfig(static fn (): Repository => FrameworkConfig::service($app, 'config', Repository::class));
-        $physical = $options->runtimeProfile === 'laravel-pg-database';
+        $physical = $options->runtimeProfile === RuntimeProfile::PgDatabase;
         $services = self::services($app);
         if ($physical) {
             $verifier = self::runtimeVerifier($app);
-            $profiles = ['laravel-pg-database' => ['version' => 1, 'modes' => ['tenant', 'central'], 'requiredCapabilities' => ['tenant:database', 'tenant:binding-verification', 'tenant:scope-generation'], 'bindingCapability' => 'tenant:binding-verification']];
+            $profiles = [RuntimeProfile::PgDatabase->value => ['version' => 1, 'modes' => [IsolationMode::Tenant->value, IsolationMode::Central->value], 'requiredCapabilities' => ['tenant:database', 'tenant:binding-verification', 'tenant:scope-generation'], 'bindingCapability' => 'tenant:binding-verification']];
             array_unshift($services, ['id' => 'host:verifier', 'slot' => 'tenant:binding/default', 'spiVersion' => 1, 'service' => $verifier, 'capabilities' => ['tenant:binding-verification']]);
         } else {
             $profiles = [
-                'laravel-scoped' => ['version' => 1, 'modes' => ['tenant', 'central'], 'requiredCapabilities' => ['tenant:scope-generation']],
-                'single' => ['version' => 1, 'modes' => ['single'], 'requiredCapabilities' => ['tenant:scope-generation']],
+                RuntimeProfile::Scoped->value => ['version' => 1, 'modes' => [IsolationMode::Tenant->value, IsolationMode::Central->value], 'requiredCapabilities' => ['tenant:scope-generation']],
+                ProfileRef::single()->id => ['version' => ProfileRef::single()->version, 'modes' => [IsolationMode::Single->value], 'requiredCapabilities' => ['tenant:scope-generation']],
             ];
         }
         $builder = new CompositionBuilder($profiles, $services);
@@ -98,7 +102,7 @@ final class LaravelRuntimeFactory
                     return $facility;
                 }
             };
-            $builder->register(new ParticipantDeclaration('tenant:'.$name, 1, 'resource', array_map(fn (string $id): CapabilityId => new CapabilityId($id), $capabilities), [], ['tenant:'.$name.'/default'], [], ! $physical || $name === 'database' ? [] : ['tenant:database'], null, $factory));
+            $builder->register(new ParticipantDeclaration('tenant:'.$name, 1, ParticipantStage::Resource, array_map(fn (string $id): CapabilityId => new CapabilityId($id), $capabilities), [], ['tenant:'.$name.'/default'], [], ! $physical || $name === 'database' ? [] : ['tenant:database'], null, $factory));
         }
         if ($app->bound('tenant.compose')) {
             $compose = $app->make('tenant.compose');
@@ -218,7 +222,7 @@ final class LaravelRuntimeFactory
     {
         $state = FrameworkConfig::service($app, SafeTenantRuntime::class, SafeTenantRuntime::class)->current();
         $context = $state->context ?? throw new ScopeRequired;
-        $selection = $context->mode === 'single'
+        $selection = $context->mode === IsolationMode::Single
             ? Selection::single($context->identity, $context->extensions, $context->binding)
             : Selection::tenant($context->identity, $context->profile, $context->extensions, $context->binding);
 

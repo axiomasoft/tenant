@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Packman\Testkit\Support\Database\SuiteDatabaseConnection;
 use Packman\Testkit\Support\Database\TestDatabaseGuard;
@@ -29,13 +30,14 @@ beforeEach(function (): void {
 it('opens ordinary bindings only after technical readiness while allowing owner verification during provisioning', function (): void {
     $rig = new BindingIsolationRig(DB::connection('pgsql'));
     try {
-        foreach (['ready', 'active'] as $status) {
-            $rig->status($status);
-            expect($rig->verifier->verify($rig->input)->recoveryGeneration)->toBe('generation:1');
-        }
-        foreach (['pending', 'provisioning', 'exporting', 'exported', 'deleting', 'quarantined', 'recovering', 'deleted', 'unknown', ''] as $status) {
+        $rig->status('ready');
+        expect($rig->verifier->verify($rig->input)->recoveryGeneration)->toBe('generation:1');
+        foreach (['pending', 'provisioning', 'exporting', 'exported', 'deleting', 'quarantined', 'recovering', 'deleted'] as $status) {
             $rig->status($status);
             expect(fn (): VerifiedBinding => $rig->verifier->verify($rig->input))->toThrow(BindingMismatch::class);
+        }
+        foreach (['active', 'unknown', ''] as $status) {
+            expect(fn () => $rig->status($status))->toThrow(QueryException::class);
         }
         $rig->status('provisioning');
         expect($rig->maintenance->verify($rig->input)->recoveryGeneration)->toBe('generation:1');

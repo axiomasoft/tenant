@@ -8,6 +8,7 @@ use Closure;
 use Packman\Attributes\Internal;
 use Tenant\Postgres\Admission;
 use Tenant\Postgres\Data\Provisioning\ResourceSnapshot;
+use Tenant\Postgres\Enums\OperationStatus;
 use Tenant\Postgres\Exceptions\Claim\ClaimConflict;
 use Tenant\Postgres\Internal\Database\TemplateClonePostgreSQLManager;
 use Tenant\Postgres\Internal\Pool\ResourceSnapshotReader;
@@ -30,10 +31,10 @@ final readonly class ReplayableProvision
         if (get_object_vars($current) !== get_object_vars($expected)) {
             throw new ClaimConflict('Resource snapshot changed.');
         }
-        if ($receipt->status === 'accepted') {
+        if ($receipt->status === OperationStatus::Accepted) {
             return $this->journal->execute($operationId, $admission, $this->clonerFactory);
         }
-        if (in_array($receipt->status, ['running', 'unknown'], true)) {
+        if ($receipt->status->isInFlight()) {
             return $this->journal->reconcile($operationId, $admission);
         }
 

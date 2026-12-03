@@ -10,7 +10,6 @@ use Packman\Attributes\Internal;
 use RuntimeException;
 use Tenant\Postgres\Data\Provisioning\ResourceSnapshot;
 use Tenant\Postgres\SchemaSearchPath;
-use Throwable;
 
 /** Stamps only a just-created clone whose template marker matches the trusted source. */
 #[Internal]
@@ -53,10 +52,7 @@ final readonly class MarkerWriter
             });
             ($this->assertFence)();
         } finally {
-            try {
-                SchemaSearchPath::reset($connection);
-            } catch (Throwable) {
-            }
+            SchemaSearchPath::resetQuietly($connection);
             $connection->disconnect();
         }
     }

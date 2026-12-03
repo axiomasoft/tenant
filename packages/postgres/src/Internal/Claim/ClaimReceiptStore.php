@@ -9,15 +9,18 @@ use Illuminate\Database\Connection;
 use Illuminate\Support\Str;
 use Packman\Attributes\Internal;
 use Tenant\Exceptions\Context\ContextUnavailable;
-use Tenant\Exceptions\OriginalOperationMissing;
-use Tenant\Exceptions\ResourceQuarantined;
 use Tenant\Exceptions\Verification\StaleIncarnation;
 use Tenant\Postgres\Admission;
 use Tenant\Postgres\Contracts\Lifecycle\RecoveryAnchor;
 use Tenant\Postgres\Data\Provisioning\ClaimRequest;
+use Tenant\Postgres\Enums\ObservedEffect;
+use Tenant\Postgres\Enums\OperationStatus;
 use Tenant\Postgres\Exceptions\Claim\ClaimConflict;
 use Tenant\Postgres\Exceptions\Claim\ClaimUnavailable;
+use Tenant\Postgres\Exceptions\OriginalOperationMissing;
+use Tenant\Postgres\Exceptions\ResourceQuarantined;
 use Tenant\Postgres\Internal\Database\DbRow;
+use Tenant\Postgres\Internal\Database\ResourceStatus;
 use Tenant\Postgres\Internal\Recovery\AnchorHistory;
 use Tenant\Postgres\OperationKey;
 use Tenant\Postgres\OperationReceipt;
@@ -66,7 +69,7 @@ final readonly class ClaimReceiptStore
                     throw new ClaimConflict('Original provision intent differs.');
                 }
                 $admission->assertAllowed('provision', DbRow::str($provision, 'host_intent_ref'));
-                if (DbRow::str($provision, 'status') !== 'succeeded' || DbRow::bool($provision, 'cancel_requested')) {
+                if (DbRow::str($provision, 'status') !== OperationStatus::Succeeded->value || DbRow::bool($provision, 'cancel_requested')) {
                     return $this->provisionReceipt($provision);
                 }
                 $original = $this->connection->table('tenant_pg_resources')->where('resource_ref', DbRow::str($provision, 'resource_ref'))->lockForUpdate()->first();
@@ -96,7 +99,7 @@ final readonly class ClaimReceiptStore
             $resourceRef = DbRow::str($resource, 'resource_ref');
             $resourceIncarnation = DbRow::str($resource, 'incarnation');
             $resourceId = DbRow::str($resource, 'id');
-            if (DbRow::str($resource, 'status') !== 'provisioning') {
+            if (DbRow::str($resource, 'status') !== ResourceStatus::Provisioning->value) {
                 throw new ResourceQuarantined('Resource cannot be activated in current state.');
             }
             ($this->verifyCurrentBinding)($resource);
@@ -113,18 +116,18 @@ final readonly class ClaimReceiptStore
                 'resource_id' => $resourceId,
                 'resource_ref' => $resourceRef,
                 'incarnation' => $resourceIncarnation,
-                'status' => 'succeeded',
+                'status' => OperationStatus::Succeeded->value,
                 'attempt_generation' => $provision !== null ? DbRow::int($provision, 'attempt_generation') : 1,
                 'receipt_version' => $provision !== null ? DbRow::int($provision, 'receipt_version') : 1,
-                'observed_effect' => $provision !== null ? DbRow::str($provision, 'observed_effect') : 'verified_pool',
+                'observed_effect' => $provision !== null ? DbRow::str($provision, 'observed_effect') : ObservedEffect::VerifiedPool->value,
             ];
             // Technical availability is owned here, never by a host product grant.
             // Publish it atomically with the verified original claim receipt.
             $activated = $this->connection->table('tenant_pg_resources')->where('id', $resourceId)
-                ->where('status', 'provisioning')
+                ->where('status', ResourceStatus::Provisioning->value)
                 ->where('incarnation', $resourceIncarnation)
                 ->whereNull('deleted_at')
-                ->update(['status' => 'ready']);
+                ->update(['status' => ResourceStatus::Ready->value]);
             if ($activated !== 1) {
                 throw new ResourceQuarantined('Resource activation raced with concurrent state change.');
             }
@@ -159,7 +162,7 @@ final readonly class ClaimReceiptStore
             AnchorHistory::assertCurrent($this->connection, $this->anchor);
         }
         $resource = $this->connection->table('tenant_pg_resources')->where('id', DbRow::str($row, 'resource_id'))->first();
-        if ($resource === null || DbRow::raw($resource, 'deleted_at') !== null || DbRow::str($resource, 'status') === 'deleted') {
+        if ($resource === null || DbRow::raw($resource, 'deleted_at') !== null || DbRow::str($resource, 'status') === ResourceStatus::Deleted->value) {
             throw new ContextUnavailable;
         }
         if (DbRow::str($resource, 'resource_ref') !== DbRow::str($row, 'resource_ref') || DbRow::str($resource, 'incarnation') !== DbRow::str($row, 'incarnation')) {
@@ -178,9 +181,9 @@ final readonly class ClaimReceiptStore
             DbRow::str($r, 'resource_ref'),
             DbRow::str($r, 'incarnation'),
             DbRow::int($r, 'attempt_generation'),
-            DbRow::str($r, 'status'),
+            OperationStatus::from(DbRow::str($r, 'status')),
             DbRow::int($r, 'receipt_version'),
-            DbRow::str($r, 'observed_effect'),
+            ObservedEffect::from(DbRow::str($r, 'observed_effect')),
             DbRow::bool($r, 'cancel_requested'),
             new OperationKey(DbRow::str($r, 'key_namespace'), DbRow::str($r, 'operation_key')),
         );
@@ -194,9 +197,9 @@ final readonly class ClaimReceiptStore
             DbRow::str($row, 'resource_ref'),
             DbRow::str($row, 'incarnation'),
             DbRow::int($row, 'attempt_generation'),
-            DbRow::str($row, 'status'),
+            OperationStatus::from(DbRow::str($row, 'status')),
             DbRow::int($row, 'receipt_version'),
-            DbRow::str($row, 'observed_effect'),
+            ObservedEffect::from(DbRow::str($row, 'observed_effect')),
             false,
             new OperationKey(DbRow::str($row, 'key_namespace'), DbRow::str($row, 'operation_key')),
         );

@@ -9,7 +9,6 @@ use Illuminate\Database\ConnectionResolverInterface;
 use Illuminate\Database\QueryException;
 use Packman\Attributes\Internal;
 use stdClass;
-use Tenant\Exceptions\ResourceQuarantined;
 use Tenant\Postgres\Contracts\Provisioning\ProvisioningClaim;
 use Tenant\Postgres\Contracts\Provisioning\TemplateIntegrityVerifier;
 use Tenant\Postgres\Data\Provisioning\ClaimRequest;
@@ -18,7 +17,9 @@ use Tenant\Postgres\Data\Provisioning\QualifiedTemplate;
 use Tenant\Postgres\Exceptions\Claim\ClaimConflict;
 use Tenant\Postgres\Exceptions\Claim\ClaimUnavailable;
 use Tenant\Postgres\Exceptions\Claim\PoolExhausted;
+use Tenant\Postgres\Exceptions\ResourceQuarantined;
 use Tenant\Postgres\Internal\Database\DatabaseValue;
+use Tenant\Postgres\Internal\Database\ResourceStatus;
 use Tenant\Postgres\Internal\Database\TemplateIntegrityLock;
 
 /** @internal */
@@ -97,7 +98,7 @@ final readonly class ClaimResource implements ProvisioningClaim
             ->select(['id', 'cluster_id', 'template_version'])
             ->where('cluster_id', $request->clusterId)
             ->where('template_version', $qualifiedTemplate->templateVersion)
-            ->where('status', 'pending')
+            ->where('status', ResourceStatus::Pending->value)
             ->whereNull('deleted_at')
             ->whereNull('signup_key');
         if ($originalResourceId !== null) {
@@ -112,13 +113,13 @@ final readonly class ClaimResource implements ProvisioningClaim
         }
 
         $updated = $connection->update(
-            query: "UPDATE tenant_pg_resources
+            query: 'UPDATE tenant_pg_resources
                 SET status = ?, signup_key = ?, signup_request_digest = ?, signup_cluster_id = ?, signup_template_id = ?, updated_at = CURRENT_TIMESTAMP
                 WHERE id = ?
-                  AND status = 'pending'
+                  AND status = ?
                   AND deleted_at IS NULL
-                  AND signup_key IS NULL",
-            bindings: ['provisioning', $request->requestKey, $request->requestDigest, $request->clusterId, $request->templateId, $candidate->id],
+                  AND signup_key IS NULL',
+            bindings: [ResourceStatus::Provisioning->value, $request->requestKey, $request->requestDigest, $request->clusterId, $request->templateId, $candidate->id, ResourceStatus::Pending->value],
         );
 
         if ($updated !== 1) {
@@ -130,12 +131,12 @@ final readonly class ClaimResource implements ProvisioningClaim
 
     private function replayResult(stdClass $binding, ClaimRequest $request): ClaimResult
     {
-        if (in_array($binding->status, ['deleting', 'quarantined'], true)) {
+        if (in_array($binding->status, [ResourceStatus::Deleting->value, ResourceStatus::Quarantined->value], true)) {
             throw new ResourceQuarantined('The provisioning resource is no longer activatable.');
         }
 
         if ($binding->deleted_at !== null
-            || $binding->status === 'deleted'
+            || $binding->status === ResourceStatus::Deleted->value
             || $binding->signup_key !== $request->requestKey
             || $binding->signup_request_digest !== $request->requestDigest
             || $binding->signup_cluster_id !== $request->clusterId

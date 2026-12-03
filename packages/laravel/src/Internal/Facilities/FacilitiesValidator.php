@@ -9,9 +9,10 @@ use Packman\Attributes\Internal;
 use Packman\Config\Exceptions\InvalidConfiguration;
 use Tenant\Exceptions\TenantFailure;
 use Tenant\Laravel\Configuration\TenantOptions;
+use Tenant\Laravel\Enums\RuntimeProfile;
 use Tenant\Laravel\Internal\Configuration\FrameworkConfig;
 
-/** @internal Early facility validation, restricted to qualified v1 drivers. */
+/** @internal Early facility validation, restricted to the supported drivers. */
 #[Internal]
 final readonly class FacilitiesValidator
 {
@@ -26,11 +27,10 @@ final readonly class FacilitiesValidator
         $view = new FrameworkConfig(fn (): Repository => $this->config);
         $stores = $options->facilities->cache ? $options->cacheStores : [];
         $central = $options->centralConnection;
-        if (! in_array($options->runtimeProfile, ['laravel-pg-database', 'laravel-scoped'], true)
-            || ($options->runtimeProfile === 'laravel-scoped' && $options->facilities->database)) {
+        if ($options->runtimeProfile === RuntimeProfile::Scoped && $options->facilities->database) {
             $this->deny();
         }
-        if ($options->runtimeProfile === 'laravel-pg-database'
+        if ($options->runtimeProfile === RuntimeProfile::PgDatabase
             && ($central === '' || $central === 'tenant' || ! is_array($this->config->get('database.connections.'.$central)))) {
             $this->deny();
         }

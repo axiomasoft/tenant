@@ -16,9 +16,10 @@ use Tenant\Contracts\Runtime\Facility;
 use Tenant\Contracts\Runtime\FrameState;
 use Tenant\Contracts\Runtime\PhaseContext;
 use Tenant\Contracts\Runtime\RestoreContext;
+use Tenant\Enums\ContextKind;
 use Tenant\Laravel\Data\ResourceDescriptor;
 use Tenant\Laravel\Internal\Configuration\FrameworkConfig;
-use Tenant\Laravel\Internal\Storage\GuardedFilesystem;
+use Tenant\Laravel\Internal\Storage\StoragePaths;
 
 /** @internal Live-store handler swap; no singleton originals. */
 #[Internal]
@@ -33,8 +34,7 @@ final readonly class SessionFacility implements Facility
         $state->put('cache', is_string($name) ? $this->config->get('cache.stores.'.$name) : null);
         $handlers = [];
         foreach (FrameworkConfig::stores($this->sessions) as $key => $store) {
-            $handler = $store->getHandler();
-            $handlers[$key] = $handler instanceof GuardedSessionHandler ? $handler->delegate : $handler;
+            $handlers[$key] = $store->getHandler();
         }
         $state->put('handlers', $handlers);
         $attributes = [];
@@ -45,7 +45,7 @@ final readonly class SessionFacility implements Facility
         $previous = $this->generation->scope();
         $scope = null;
         $candidate = $context->candidate()->context;
-        if ($context->candidate()->kind === 'active' && $candidate !== null) {
+        if ($context->candidate()->kind === ContextKind::Active && $candidate !== null) {
             $facet = ResourceScopeAccess::fromPhase($context);
             // A workspace changes authorization, not the physical session namespace.
             // Identity/profile/binding and trusted routing roots must all remain exact.
@@ -64,11 +64,11 @@ final readonly class SessionFacility implements Facility
         $this->generation->advance();
         $scope = $state->get('scope');
         $this->generation->select(is_string($scope) ? $scope : null);
-        if ($context->candidate()->kind === 'active') {
+        if ($context->candidate()->kind === ContextKind::Active) {
             $facet = ResourceScopeAccess::fromPhase($context);
             if ($this->config->get('session.driver') === 'file') {
                 // Reuse storage path/symlink refusal before creating any directory.
-                GuardedFilesystem::assertRoot($facet->sessionRoot);
+                StoragePaths::assertRoot($facet->sessionRoot);
                 if (! is_dir($facet->sessionRoot) && ! mkdir($facet->sessionRoot, 0700, true) && ! is_dir($facet->sessionRoot)) {
                     throw new RuntimeException('session directory unavailable');
                 }
@@ -133,7 +133,7 @@ final readonly class SessionFacility implements Facility
     {
         foreach (FrameworkConfig::stores($this->sessions) as $name => $store) {
             $handler = $handlers[$name] ?? $this->freshHandler($name);
-            $store->setHandler(new GuardedSessionHandler($handler, $this->generation->checker()));
+            $this->generation->install($store, $handler);
         }
         // Drivers resolved later are built from the current session config and wrapped by provider.
     }

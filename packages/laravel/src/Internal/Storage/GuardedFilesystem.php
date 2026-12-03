@@ -16,7 +16,7 @@ use Tenant\Laravel\Contracts\Storage\ResourceFilesystem;
 use Tenant\Runtime\GenerationGuard;
 use Throwable;
 
-/** @internal Filesystem/path/symlink guards, with permanent generation and tracked streams. */
+/** @internal Filesystem guard: generation check, StoragePaths policy, private-only visibility and tracked streams. */
 #[Internal]
 final readonly class GuardedFilesystem implements ResourceFilesystem
 {
@@ -293,31 +293,8 @@ final readonly class GuardedFilesystem implements ResourceFilesystem
 
     private function safePath(mixed $path, bool $rootWalked = false, string $directory = ''): string
     {
-        if (! is_string($path) || str_contains($path, "\0") || str_contains($path, '\\')) {
-            throw new StorageOperationFailed('Storage path is invalid.');
-        }
-
         $this->assertCurrentContext();
-        $decoded = $path;
-        do {
-            $previous = $decoded;
-            $decoded = rawurldecode($decoded);
-        } while ($decoded !== $previous);
-
-        if (str_contains($decoded, "\0") || str_contains($decoded, '\\')) {
-            throw new StorageOperationFailed('Storage path is invalid.');
-        }
-
-        if (str_starts_with($decoded, '/') || preg_match('/^[A-Za-z]:/', $decoded) === 1) {
-            throw new StorageOperationFailed('Storage path must be relative.');
-        }
-
-        foreach (explode('/', $decoded) as $segment) {
-            if ($segment === '..') {
-                throw new StorageOperationFailed('Storage path traversal is forbidden.');
-            }
-        }
-
+        $decoded = StoragePaths::normalize($path);
         $this->assertNoSymlink(path: $directory.'/'.$decoded, rootWalked: $rootWalked);
 
         return $decoded;
@@ -325,35 +302,8 @@ final readonly class GuardedFilesystem implements ResourceFilesystem
 
     private function assertNoSymlink(string $path, bool $rootWalked = false): void
     {
-        if (! $this->localPaths) {
-            return;
-        }
-
-        // One ancestor walk. The public assertRoot() check is what session roots use too.
-        $candidate = rtrim($this->root, DIRECTORY_SEPARATOR);
-        if (! $rootWalked) {
-            self::assertRoot($candidate);
-        }
-
-        foreach (explode('/', $path) as $segment) {
-            if ($segment === '') {
-                continue;
-            }
-
-            $candidate .= DIRECTORY_SEPARATOR.$segment;
-
-            if (is_link($candidate)) {
-                throw new StorageOperationFailed('Storage paths must not contain symbolic links.');
-            }
-        }
-    }
-
-    public static function assertRoot(string $root): void
-    {
-        for ($path = rtrim($root, DIRECTORY_SEPARATOR); $path !== '' && $path !== dirname($path); $path = dirname($path)) {
-            if (is_link($path)) {
-                throw new StorageOperationFailed('Storage roots must not contain symbolic links.');
-            }
+        if ($this->localPaths) {
+            StoragePaths::assertNoSymlinks($this->root, $path, $rootWalked);
         }
     }
 }

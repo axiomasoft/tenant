@@ -20,6 +20,7 @@ use Tenant\Data\Context\IsolationIdentity;
 use Tenant\Data\Context\ProfileRef;
 use Tenant\Data\Context\ResolvedIsolation;
 use Tenant\Data\Verification\BindingExpectation;
+use Tenant\Enums\IsolationMode;
 use Tenant\Laravel\Data\ScopeDescriptor;
 use Tenant\Laravel\Internal\Configuration\FrameworkConfig;
 use Tenant\Laravel\Internal\Facilities\GuardedSessionHandler;
@@ -50,7 +51,7 @@ it('does not chmod a session directory that is already mode 0700 and reuses its 
 
         expect(filectime($sessionRoot))->toBe($created)
             ->and(sessionReuseMode($sessionRoot))->toBe(0700)
-            ->and($current->delegate)->toBe($handler)
+            ->and(sessionReuseDelegate($current))->toBe($handler)
             ->and($repository->get('session.files'))->toBe($sessionRoot)
             ->and(sessionReuseFilePath($current))->toBe($sessionRoot);
     } finally {
@@ -75,7 +76,7 @@ it('chmods a session directory that is not already mode 0700 without rebuilding 
         }
 
         expect(sessionReuseMode($sessionRoot))->toBe(0700)
-            ->and($current->delegate)->toBe($handler);
+            ->and(sessionReuseDelegate($current))->toBe($handler);
     } finally {
         sessionReuseRemove($base);
     }
@@ -102,8 +103,8 @@ it('builds a new file handler when the session root changes', function (): void 
             throw new RuntimeException('session handler was not guarded');
         }
 
-        expect($current->delegate)->not->toBe($handler)
-            ->and($current->delegate)->toBeInstanceOf(FileSessionHandler::class)
+        expect(sessionReuseDelegate($current))->not->toBe($handler)
+            ->and(sessionReuseDelegate($current))->toBeInstanceOf(FileSessionHandler::class)
             ->and(sessionReuseFilePath($current))->toBe($second)
             ->and($repository->get('session.files'))->toBe($second)
             ->and(sessionReuseMode($second))->toBe(0700);
@@ -129,9 +130,9 @@ it('builds a new file handler when the session lifetime changes', function (): v
             throw new RuntimeException('session handler was not guarded');
         }
 
-        expect($current->delegate)->not->toBe($handler)
+        expect(sessionReuseDelegate($current))->not->toBe($handler)
             ->and(sessionReuseFilePath($current))->toBe($sessionRoot)
-            ->and(new ReflectionProperty(FileSessionHandler::class, 'minutes')->getValue($current->delegate))->toBe(15);
+            ->and(new ReflectionProperty(FileSessionHandler::class, 'minutes')->getValue(sessionReuseDelegate($current)))->toBe(15);
     } finally {
         sessionReuseRemove($base);
     }
@@ -170,7 +171,7 @@ it('refuses a symlinked session root or ancestor before creating the directory',
 function sessionReusePhase(string $base, string $sessionRoot): PhaseContext
 {
     $resolved = new ResolvedIsolation(ContextState::active(new IsolationContext(
-        'tenant',
+        IsolationMode::Tenant,
         new IsolationIdentity('host', 'tenant-a'),
         new ProfileRef('laravel-scoped', 1),
         new BindingExpectation('resource:a', 'incarnation:1', 'route:1'),
@@ -252,9 +253,21 @@ function sessionReuseFrame(): FrameState
     };
 }
 
+function sessionReuseDelegate(SessionHandlerInterface $handler): SessionHandlerInterface
+{
+    if (! $handler instanceof GuardedSessionHandler) {
+        return $handler;
+    }
+    $property = new ReflectionProperty($handler, 'delegate');
+    expect($property->isPrivate())->toBeTrue();
+    $delegate = $property->getValue($handler);
+
+    return $delegate instanceof SessionHandlerInterface ? $delegate : throw new LogicException('Invalid native handler');
+}
+
 function sessionReuseFilePath(SessionHandlerInterface $handler): string
 {
-    $delegate = $handler instanceof GuardedSessionHandler ? $handler->delegate : $handler;
+    $delegate = sessionReuseDelegate($handler);
     if (! $delegate instanceof FileSessionHandler) {
         throw new RuntimeException('expected a file session handler');
     }

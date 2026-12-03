@@ -11,6 +11,7 @@ use Tenant\Contracts\Runtime\TenantRuntime;
 use Tenant\Data\Context\Purpose;
 use Tenant\Data\Context\Selection;
 use Tenant\Data\Runtime\FrameToken;
+use Tenant\Enums\ContextKind;
 use Tenant\Exceptions\TenantFailure;
 use Tenant\Laravel\Internal\Boundary\ProcessBoundary;
 use Tenant\Laravel\Queue\QueueRegistry;
@@ -56,9 +57,9 @@ final class QueueContextBoundary
         $this->trusted[$job] = true;
         if ($job->getConnectionName() !== 'sync') {
             $state = $this->runtime->current();
-            if ($state->kind === 'missing') {
+            if ($state->kind === ContextKind::Missing) {
                 $this->runtime->enter(Selection::central($this->registry->centralProfile), new Purpose('tenant:worker'));
-            } elseif ($state->kind !== 'central') {
+            } elseif ($state->kind !== ContextKind::Central) {
                 $this->process->stop();
             }
         }

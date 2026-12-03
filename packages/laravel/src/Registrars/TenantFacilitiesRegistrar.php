@@ -32,6 +32,7 @@ use Tenant\Data\Verification\BindingVerificationInput;
 use Tenant\Exceptions\TenantFailure;
 use Tenant\Laravel\Configuration\TenantOptions;
 use Tenant\Laravel\Data\ResourceDescriptor;
+use Tenant\Laravel\Enums\RuntimeProfile;
 use Tenant\Laravel\Http\ScopeSessionToResource;
 use Tenant\Laravel\Internal\Cache\GuardedCache;
 use Tenant\Laravel\Internal\Configuration\FrameworkConfig;
@@ -70,7 +71,7 @@ final class TenantFacilitiesRegistrar implements PackageRegistrar
         $owner = FrameworkConfig::service($app, SafeTenantRuntime::class, SafeTenantRuntime::class);
         $options = FrameworkConfig::service($app, TenantOptions::class, TenantOptions::class);
 
-        if ($options->runtimeProfile === 'laravel-pg-database') {
+        if ($options->runtimeProfile === RuntimeProfile::PgDatabase) {
             FrameworkConfig::service($app, 'db', DatabaseManager::class)->extend('tenant-guarded-pgsql', static function (array $config, string $name) use ($app, $owner, $options): Connection {
                 $guard = $owner->guard();
                 $config = FrameworkConfig::asMap($config);
@@ -198,7 +199,7 @@ final class TenantFacilitiesRegistrar implements PackageRegistrar
                         throw new TenantFailure('facility_configuration');
                     }
 
-                    return new GuardedSessionHandler($fresh->getHandler(), $generation->checker());
+                    return $generation->guard($fresh->getHandler());
                 });
             }
 
@@ -206,7 +207,7 @@ final class TenantFacilitiesRegistrar implements PackageRegistrar
 
             foreach (FrameworkConfig::stores($sessions) as $store) {
                 if (! $store->getHandler() instanceof GuardedSessionHandler) {
-                    $store->setHandler(new GuardedSessionHandler($store->getHandler(), $generation->checker()));
+                    $store->setHandler($generation->guard($store->getHandler()));
                 }
             }
         }

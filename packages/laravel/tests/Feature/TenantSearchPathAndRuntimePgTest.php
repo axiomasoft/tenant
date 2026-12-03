@@ -27,6 +27,8 @@ use Tenant\Data\Context\Selection;
 use Tenant\Data\Verification\BindingExpectation;
 use Tenant\Data\Verification\BindingVerificationInput;
 use Tenant\Data\Verification\VerifiedBinding;
+use Tenant\Enums\ContextKind;
+use Tenant\Enums\IsolationMode;
 use Tenant\Exceptions\TenantFailure;
 use Tenant\Exceptions\Verification\BindingMismatch;
 use Tenant\Laravel\Configuration\TenantOptions;
@@ -260,7 +262,7 @@ it('applies database_search_path with pg_temp last, resets search_path on discon
 
             return new ResolvedIsolation(
                 ContextState::active(new IsolationContext(
-                    'tenant',
+                    IsolationMode::Tenant,
                     $identity,
                     new ProfileRef('laravel-pg-database', 1),
                     $binding,
@@ -318,7 +320,7 @@ it('applies database_search_path with pg_temp last, resets search_path on discon
         });
 
         expect($central->getQueryLog())->toBe([])
-            ->and($runtime->current()->kind)->toBe('missing');
+            ->and($runtime->current()->kind)->toBe(ContextKind::Missing);
 
         expect($capturedPdo)->toBeInstanceOf(PDO::class);
         $afterExitSearchPath = $capturedPdo?->query('SHOW search_path')->fetchColumn();
@@ -362,7 +364,7 @@ it('rejects persistent PDO options in runtime routes and facility configuration'
 
         $this->resolveHandler = static fn (Selection $selection, Purpose $purpose): ResolvedIsolation => new ResolvedIsolation(
             ContextState::active(new IsolationContext(
-                'tenant',
+                IsolationMode::Tenant,
                 $selection->identity ?? new IsolationIdentity('tenant', 'sp-1'),
                 new ProfileRef('laravel-pg-database', 1),
                 new BindingExpectation('res:sp-1', 'inc:sp-1', 'rev:sp-1'),
@@ -407,7 +409,7 @@ it('rejects persistent PDO options in runtime routes and facility configuration'
         ];
         $this->resolveHandler = static fn (Selection $selection, Purpose $purpose): ResolvedIsolation => new ResolvedIsolation(
             ContextState::active(new IsolationContext(
-                'tenant',
+                IsolationMode::Tenant,
                 $selection->identity ?? new IsolationIdentity('tenant', 'sp-1'),
                 new ProfileRef('laravel-pg-database', 1),
                 new BindingExpectation('res:sp-1', 'inc:sp-1', 'rev:sp-1'),
@@ -493,7 +495,7 @@ it('verifies pooled port 6432 and secondary cluster host routes via FacetAccessF
 
             return new ResolvedIsolation(
                 ContextState::active(new IsolationContext(
-                    'tenant',
+                    IsolationMode::Tenant,
                     $selection->identity ?? new IsolationIdentity('tenant', 'sp-1'),
                     new ProfileRef('laravel-pg-database', 1),
                     $facetState->expectation,
@@ -649,7 +651,7 @@ it('verifies the exact admitted application PDO in TenantFacilitiesRegistrar and
 
         $this->resolveHandler = static fn (Selection $selection, Purpose $purpose): ResolvedIsolation => new ResolvedIsolation(
             ContextState::active(new IsolationContext(
-                'tenant',
+                IsolationMode::Tenant,
                 $selection->identity ?? new IsolationIdentity('tenant', 'sp-1'),
                 new ProfileRef('laravel-pg-database', 1),
                 new BindingExpectation('res:sp-1', 'inc:sp-1', 'rev:sp-1'),

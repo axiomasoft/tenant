@@ -10,12 +10,14 @@ use Tenant\Contracts\Context\FacetAccess;
 use Tenant\Contracts\Runtime\PhaseContext;
 use Tenant\Data\Composition\CapabilityId;
 use Tenant\Data\Context\ContextState;
+use Tenant\Data\Context\ProfileRef;
 use Tenant\Data\Context\ResolvedIsolation;
 use Tenant\Exceptions\Context\ScopeRequired;
 use Tenant\Exceptions\Context\UnsupportedProfile;
 use Tenant\Exceptions\TenantFailure;
 use Tenant\Laravel\Contracts\Facilities\ResourceScope;
 use Tenant\Laravel\Data\ResourceDescriptor;
+use Tenant\Laravel\Enums\RuntimeProfile;
 
 /** Selects exactly the facet advertised by the active Laravel profile. */
 #[Internal]
@@ -36,12 +38,12 @@ final class ResourceScopeAccess
     {
         $profile = $state->context?->profile->id ?? throw new ScopeRequired;
         $capability = match ($profile) {
-            'laravel-pg-database' => 'tenant:database',
-            'laravel-scoped', 'single' => 'tenant:resource',
+            RuntimeProfile::PgDatabase->value => 'tenant:database',
+            RuntimeProfile::Scoped->value, ProfileRef::single()->id => 'tenant:resource',
             default => throw new UnsupportedProfile,
         };
         $scope = $require(new CapabilityId($capability));
-        if (! $scope instanceof ResourceScope || ($profile === 'laravel-pg-database' && ! $scope instanceof ResourceDescriptor)) {
+        if (! $scope instanceof ResourceScope || ($profile === RuntimeProfile::PgDatabase->value && ! $scope instanceof ResourceDescriptor)) {
             throw new TenantFailure('unsupported_capability');
         }
         ResourceScopeValidation::assertValid($scope->prefix, $scope->durableRoot, $scope->ephemeralRoot, $scope->sessionRoot);

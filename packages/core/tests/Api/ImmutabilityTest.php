@@ -15,6 +15,8 @@ use Tenant\Data\Context\ProfileRef;
 use Tenant\Data\Context\Selection;
 use Tenant\Data\Runtime\RuntimeObservation;
 use Tenant\Data\Verification\BindingExpectation;
+use Tenant\Enums\IsolationMode;
+use Tenant\Enums\ObservationKind;
 use TenantTests\RuntimeRig;
 
 require_once __DIR__.'/../Support/RuntimeRig.php';
@@ -28,7 +30,7 @@ it('freezes extension values and selection lists even when callers pass PHP refe
     $extensions = [&$extension];
     $tenant = Selection::tenant($identity, $profile, $extensions);
     $single = Selection::single($identity, $extensions);
-    $context = new IsolationContext('tenant', $identity, $profile, new BindingExpectation('A', 'i1', 'r1'), $extensions);
+    $context = new IsolationContext(IsolationMode::Tenant, $identity, $profile, new BindingExpectation('A', 'i1', 'r1'), $extensions);
 
     $target = 'W2';
     $extension = new ExtensionRef('acme:selection', 1, true, ['selection' => 'W2']);
@@ -117,7 +119,7 @@ it('keeps facet registrations and observation causes stable', function (): void 
     $original = $facet;
     $bindings = new FacetBindings(['acme:binding' => &$facet]);
     $cause = 'denied';
-    $observation = new RuntimeObservation(1, 'restore_failed', 'failure', 'frame', null, 'restore_failed', [&$cause]);
+    $observation = new RuntimeObservation(1, ObservationKind::RestoreFailed, 'frame', null, 'restore_failed', [&$cause]);
     $facet = new class implements FacetAccess {};
     $cause = 'unavailable';
 

@@ -11,6 +11,7 @@ use Tenant\Data\Context\Purpose;
 use Tenant\Data\Context\Selection;
 use Tenant\Data\Runtime\FrameToken;
 use Tenant\Data\Verification\BindingExpectation;
+use Tenant\Enums\IsolationMode;
 
 /** Test host only. It is not a production runtime or a proof of frame safety. */
 final class SingleHost implements TenantRuntime
@@ -31,10 +32,10 @@ final class SingleHost implements TenantRuntime
 
     public function enter(Selection $selection, Purpose $purpose): FrameToken
     {
-        if ($selection->mode !== 'single' || $selection->identity?->namespace !== 'acme' || $selection->identity->id !== 'A' || $selection->expectedBinding === null || $selection->expectedBinding->resourceRef !== 'A' || $selection->expectedBinding->incarnation !== 'i1' || $selection->expectedBinding->routeRevision !== 'r1' || $this->token !== null) {
+        if ($selection->mode !== IsolationMode::Single || $selection->identity?->namespace !== 'acme' || $selection->identity->id !== 'A' || $selection->expectedBinding === null || $selection->expectedBinding->resourceRef !== 'A' || $selection->expectedBinding->incarnation !== 'i1' || $selection->expectedBinding->routeRevision !== 'r1' || $this->token !== null) {
             throw new InvalidArgumentException('denied');
         }
-        $this->state = ContextState::active(new IsolationContext('single', new IsolationIdentity('acme', 'A'), new ProfileRef('single', 1), new BindingExpectation('A', 'i1', 'r1')));
+        $this->state = ContextState::active(new IsolationContext(IsolationMode::Single, new IsolationIdentity('acme', 'A'), new ProfileRef('single', 1), new BindingExpectation('A', 'i1', 'r1')));
 
         return $this->token = new FrameToken;
     }

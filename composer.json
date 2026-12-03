@@ -93,7 +93,6 @@
         "gate": "@php vendor/bin/packman gate",
         "php-api": "@php vendor/bin/packman php-api --check",
         "error-codes": "@php vendor/bin/packman error-codes --check",
-        "config-schema": "@php vendor/bin/packman config-schema --check",
         "security:audit": "@composer audit --abandoned=report --no-interaction",
         "boundaries": "@php scripts/check-package-boundaries.php --package=packages/core"
     }

@@ -6,19 +6,19 @@ namespace Tenant\Postgres\Internal\Lifecycle;
 
 use Closure;
 use Packman\Attributes\Internal;
-use Tenant\Exceptions\ArchiveUnverified;
 use Tenant\Exceptions\Context\ContextUnavailable;
-use Tenant\Exceptions\IdempotencyConflict;
-use Tenant\Exceptions\OperationUnknown;
-use Tenant\Exceptions\OriginalOperationMissing;
-use Tenant\Exceptions\RecoveryUnsupported;
-use Tenant\Exceptions\ResourceQuarantined;
-use Tenant\Exceptions\RetentionHistoryMissing;
 use Tenant\Exceptions\TenantFailure;
 use Tenant\Exceptions\Verification\BindingMismatch;
+use Tenant\Postgres\Exceptions\ArchiveUnverified;
 use Tenant\Postgres\Exceptions\Claim\ClaimConflict;
 use Tenant\Postgres\Exceptions\Claim\ClaimUnavailable;
+use Tenant\Postgres\Exceptions\IdempotencyConflict;
+use Tenant\Postgres\Exceptions\OperationUnknown;
+use Tenant\Postgres\Exceptions\OriginalOperationMissing;
 use Tenant\Postgres\Exceptions\Provisioning\TemplateIntegrityException;
+use Tenant\Postgres\Exceptions\RecoveryUnsupported;
+use Tenant\Postgres\Exceptions\ResourceQuarantined;
+use Tenant\Postgres\Exceptions\RetentionHistoryMissing;
 use Throwable;
 
 /** No message parsing: only typed internal categories and the operation phase select a reason. */

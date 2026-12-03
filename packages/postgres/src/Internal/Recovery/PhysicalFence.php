@@ -7,12 +7,12 @@ namespace Tenant\Postgres\Internal\Recovery;
 use Closure;
 use Illuminate\Database\Connection;
 use Packman\Attributes\Internal;
-use Tenant\Exceptions\OperationUnknown;
-use Tenant\Exceptions\ResourceQuarantined;
+use Tenant\Postgres\Exceptions\OperationUnknown;
+use Tenant\Postgres\Exceptions\ResourceQuarantined;
 use Tenant\Postgres\Internal\Database\DbRow;
 use Throwable;
 
-/** Extracted unchanged target/session proof from the P4.1 provision journal. */
+/** Runs a physical operation under a session advisory lock keyed by the target database; the work can re-check that the same backend still holds it. */
 #[Internal]
 final readonly class PhysicalFence
 {

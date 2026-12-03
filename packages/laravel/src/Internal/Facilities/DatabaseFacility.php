@@ -16,8 +16,10 @@ use Tenant\Contracts\Runtime\FrameState;
 use Tenant\Contracts\Runtime\PhaseContext;
 use Tenant\Contracts\Runtime\RestoreContext;
 use Tenant\Data\Composition\CapabilityId;
+use Tenant\Enums\ContextKind;
 use Tenant\Exceptions\Context\UnsupportedProfile;
 use Tenant\Laravel\Data\ResourceDescriptor;
+use Tenant\Laravel\Enums\RuntimeProfile;
 use Tenant\Laravel\Internal\Configuration\FrameworkConfig;
 
 /** @internal URL/replica stripping and exact restoration, with frame-local state. */
@@ -41,10 +43,10 @@ final readonly class DatabaseFacility implements Facility
 
     public function activate(PhaseContext $context, FrameState $state): void
     {
-        if ($context->candidate()->kind !== 'active') {
+        if ($context->candidate()->kind !== ContextKind::Active) {
             $this->config->set('database.connections.tenant', ['driver' => 'tenant-guarded-pgsql']);
         } else {
-            if ($context->candidate()->context?->profile->id !== 'laravel-pg-database') {
+            if ($context->candidate()->context?->profile->id !== RuntimeProfile::PgDatabase->value) {
                 throw new UnsupportedProfile;
             }
             $facet = $context->require(new CapabilityId('tenant:database'));

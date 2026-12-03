@@ -14,6 +14,7 @@ use Packman\Doctor\Data\DoctorContext;
 use Packman\Doctor\Data\DoctorFinding;
 use Tenant\Exceptions\TenantFailure;
 use Tenant\Laravel\Configuration\TenantOptions;
+use Tenant\Laravel\Enums\RuntimeProfile;
 use Tenant\Laravel\Internal\Queue\QueueConfiguration;
 
 /**
@@ -72,7 +73,7 @@ final readonly class TenantDoctorCheck implements DoctorCheck
 
         assert($options instanceof TenantOptions);
 
-        if ($options->runtimeProfile === 'laravel-pg-database'
+        if ($options->runtimeProfile === RuntimeProfile::PgDatabase
             && ! is_array($this->config->get('database.connections.'.$options->centralConnection))) {
             $findings[] = DoctorFinding::error(
                 code: 'tenant.doctor.invalid_central_connection',
@@ -82,7 +83,7 @@ final readonly class TenantDoctorCheck implements DoctorCheck
             );
         }
 
-        if ($this->queueManaged || $options->runtimeProfile === 'laravel-pg-database') {
+        if ($this->queueManaged || $options->runtimeProfile === RuntimeProfile::PgDatabase) {
             foreach (QueueConfiguration::mismatches($this->config, $options->centralConnection, databaseCommitOnly: ! $this->queueManaged) as $key => $expected) {
                 $value = var_export($expected, true);
                 $findings[] = DoctorFinding::error(
@@ -101,7 +102,7 @@ final readonly class TenantDoctorCheck implements DoctorCheck
                 DoctorFinding::ok(
                     code: 'tenant.doctor.healthy',
                     message: 'Tenant PHP extensions, central connection, queue commit policy, and cache stores are valid.',
-                    evidence: ['runtime_profile' => $options->runtimeProfile, 'central_connection' => $options->centralConnection, 'cache_stores' => count($options->cacheStores)],
+                    evidence: ['runtime_profile' => $options->runtimeProfile->value, 'central_connection' => $options->centralConnection, 'cache_stores' => count($options->cacheStores)],
                 ),
             ];
         }

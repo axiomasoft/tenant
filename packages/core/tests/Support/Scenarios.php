@@ -30,6 +30,10 @@ use Tenant\Data\Runtime\RuntimeObservation;
 use Tenant\Data\Verification\BindingExpectation;
 use Tenant\Data\Verification\BindingVerificationInput;
 use Tenant\Data\Verification\VerifiedBinding;
+use Tenant\Enums\ContextKind;
+use Tenant\Enums\IsolationMode;
+use Tenant\Enums\ObservationKind;
+use Tenant\Enums\ParticipantStage;
 use Tenant\Exceptions\Context\ContextRestoreFailed;
 use Tenant\Exceptions\Context\SelectionLost;
 use Tenant\Exceptions\TenantFailure;
@@ -38,51 +42,37 @@ use Tenant\Runtime\GenerationGuard;
 use Tenant\Runtime\SafeTenantRuntime;
 
 require_once __DIR__.'/RuntimeRig.php';
-require_once __DIR__.'/ReviewRegression.php';
+require_once __DIR__.'/RuntimeRegressions.php';
 
 final class Scenarios
 {
-    public static function execute(string $fixture, bool $decorated): array
+    /** @return array{scenario: string, variant: string, assertions: int} */
+    public static function run(string $scenario, bool $decorated): array
     {
+        $scenarios = ['modes', 'transition', 'nested', 'poison', 'lifetime', 'tokens', 'authority', 'revocation', 'selectionLost', 'plugin', 'order', 'negative', 'snapshots', 'journal', 'events', 'owner'];
+        if (! in_array($scenario, $scenarios, true)) {
+            throw new RuntimeException('Unknown runtime scenario '.$scenario);
+        }
         $before = Check::$count;
-        $rig = new RuntimeRig($decorated);
-        match ($fixture) {
-            'STATE-01' => self::modes($rig),
-            'STATE-02' => self::transition($rig),
-            'STATE-03' => self::nested($rig),
-            'STATE-04' => self::poison($rig),
-            'STATE-05' => self::lifetime($rig),
-            'STATE-06' => self::tokens($rig),
-            'AUTH-01' => self::authority($rig),
-            'AUTH-02' => self::revocation($rig),
-            'SELECT-01' => self::selectionLost($rig),
-            'EXT01-PLUGIN' => self::plugin($rig),
-            'EXT02-ORDER' => self::order($rig),
-            'EXT02-NEGATIVE' => self::negative($rig),
-            'EXT03-SNAPSHOTS' => self::snapshots($rig),
-            'JOURNAL-01' => self::journal($rig),
-            'EXT04-EVENTS', 'EVENT-TRACE-01' => self::events($rig),
-            'EXT05-OWNER' => self::owner($rig),
-            default => throw new RuntimeException('Unknown original fixture '.$fixture),
-        };
+        self::$scenario(new RuntimeRig($decorated));
 
-        return ['fixtureId' => $fixture, 'variant' => $decorated ? 'decorator' : 'default', 'assertions' => Check::$count - $before, 'trace' => $rig->trace, 'lookups' => $rig->resolver->lookups, 'observations' => $rig->observations, 'diagnostics' => $rig->diagnostics];
+        return ['scenario' => $scenario, 'variant' => $decorated ? 'decorator' : 'default', 'assertions' => Check::$count - $before];
     }
 
     public static function modes(RuntimeRig $r): void
     {
-        Check::same($r->tenant->current()->kind, 'missing');
+        Check::same($r->tenant->current()->kind, ContextKind::Missing);
         Check::reason(fn (): GenerationGuard => $r->runtime->guard(), 'missing');
         $central = $r->tenant->enter(Selection::central(new ProfileRef('php-scoped', 1)), RuntimeRig::purpose());
-        Check::same($r->tenant->current()->kind, 'central');
+        Check::same($r->tenant->current()->kind, ContextKind::Central);
         Check::reason(fn (): GenerationGuard => $r->runtime->guard(), 'denied');
         $r->tenant->restore($central);
-        Check::same($r->tenant->current()->kind, 'missing');
+        Check::same($r->tenant->current()->kind, ContextKind::Missing);
         $a = $r->enter('A');
-        Check::same($r->tenant->current()->context->mode, 'tenant');
+        Check::same($r->tenant->current()->context->mode, IsolationMode::Tenant);
         $r->tenant->restore($a);
         $a = $r->tenant->enter(Selection::single(new IsolationIdentity('acct', 'A')), RuntimeRig::purpose());
-        Check::same($r->tenant->current()->context->mode, 'single');
+        Check::same($r->tenant->current()->context->mode, IsolationMode::Single);
         Check::reason(fn (): FrameToken => $r->tenant->enter(Selection::single(new IsolationIdentity('acct', 'B')), RuntimeRig::purpose()), 'denied');
         $r->tenant->restore($a);
         unset($r->resolver->catalog['A']);
@@ -120,9 +110,9 @@ final class Scenarios
             return 'result';
         });
         Check::same($value, 'result');
-        Check::same($r->tenant->current()->kind, 'central');
+        Check::same($r->tenant->current()->kind, ContextKind::Central);
         $r->tenant->restore($central);
-        Check::same($r->tenant->current()->kind, 'missing');
+        Check::same($r->tenant->current()->kind, ContextKind::Missing);
         // Every prepare and activate position, including partial prepare mutation.
         foreach (['prepare', 'activate'] as $phase) {
             foreach (['cache', 'db', 'h1', 'h2'] as $id) {
@@ -252,7 +242,7 @@ final class Scenarios
         Check::failure(fn (): FrameToken => clone $b);
         Check::failure(fn (): SafeTenantRuntime => clone $r->runtime);
         Check::failure(fn (): string => serialize($r->runtime));
-        Check::failure(fn (): mixed => unserialize('O:22:"Tenant\\Data\\FrameToken":0:{}'));
+        Check::failure(fn (): mixed => unserialize(sprintf('O:%d:"%s":0:{}', strlen(FrameToken::class), FrameToken::class)));
         $r->tenant->restore($b);
         Check::reason(fn () => $r->tenant->restore($b), 'invalid_frame_token');
         $r->tenant->restore($a);
@@ -276,10 +266,10 @@ final class Scenarios
         Check::reason(fn (): FrameToken => $r->tenant->enter(RuntimeRig::selection('A', [], new BindingExpectation('A', 'wrong', 'r1')), RuntimeRig::purpose()), 'stale_incarnation');
         Check::reason(fn (): FrameToken => $r->tenant->enter(RuntimeRig::selection('A', [], new BindingExpectation('A', 'i1', 'old')), RuntimeRig::purpose()), 'stale_route');
         $r->tenant->restore($a);
-        $r->trace[] = ['review-F1' => [
-            'identities' => ReviewRegression::identities($r->decorated),
-            'extensions' => ReviewRegression::extensions($r->decorated),
-            'proofs' => ReviewRegression::proofs($r->decorated),
+        $r->trace[] = ['regressions' => [
+            'identities' => RuntimeRegressions::identities($r->decorated),
+            'extensions' => RuntimeRegressions::extensions($r->decorated),
+            'proofs' => RuntimeRegressions::proofs($r->decorated),
         ]];
     }
 
@@ -314,9 +304,9 @@ final class Scenarios
     {
         $cap = new CapabilityId('acme:feature');
         $builder = new CompositionBuilder(RuntimeRig::profiles());
-        $builder->register($r->declaration('old', 'resource', [$cap], [], ['acme:slot']));
-        $builder->register($r->declaration('plugin', 'resource', [$cap], [], ['acme:slot'], replaces: 'acme:old'));
-        $builder->register($r->declaration('host', 'product', requires: [$cap]));
+        $builder->register($r->declaration('old', ParticipantStage::Resource, [$cap], [], ['acme:slot']));
+        $builder->register($r->declaration('plugin', ParticipantStage::Resource, [$cap], [], ['acme:slot'], replaces: 'acme:old'));
+        $builder->register($r->declaration('host', ParticipantStage::Product, requires: [$cap]));
         $compiled = $builder->compile();
         Check::same($compiled->orderedIds, ['acme:plugin', 'acme:host']);
         $delegate = $r->resolver;
@@ -433,7 +423,7 @@ final class Scenarios
     public static function order(RuntimeRig $r): void
     {
         $cap = new CapabilityId('acme:feature');
-        $parts = [$r->declaration('a', 'resource', [$cap]), $r->declaration('b', 'resource', requires: [$cap]), $r->declaration('c', 'product')];
+        $parts = [$r->declaration('a', ParticipantStage::Resource, [$cap]), $r->declaration('b', ParticipantStage::Resource, requires: [$cap]), $r->declaration('c', ParticipantStage::Product)];
         foreach ([[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] as $permutation) {
             $b = new CompositionBuilder(RuntimeRig::profiles());
             foreach ($permutation as $i) {
@@ -458,8 +448,8 @@ final class Scenarios
             'dependency_cycle' => [$r->declaration('a', after: ['acme:b']), $r->declaration('b', after: ['acme:a'])],
             'incompatible_spi' => [$r->declaration('a', spi: 2)],
             'replacement_target_missing' => [$r->declaration('a', replaces: 'acme:absent')],
-            'replacement_incompatible' => [$r->declaration('a', 'resource', [$cap]), $r->declaration('b', 'product', [$cap], replaces: 'acme:a')],
-            'invalid_stage_order' => [$r->declaration('a', 'product', before: ['acme:b']), $r->declaration('b', 'resource')],
+            'replacement_incompatible' => [$r->declaration('a', ParticipantStage::Resource, [$cap]), $r->declaration('b', ParticipantStage::Product, [$cap], replaces: 'acme:a')],
+            'invalid_stage_order' => [$r->declaration('a', ParticipantStage::Product, before: ['acme:b']), $r->declaration('b', ParticipantStage::Resource)],
             'duplicate_implementation' => [$r->declaration('a'), $r->declaration('a')],
         ];
         $before = $r->trace;
@@ -473,7 +463,7 @@ final class Scenarios
         Check::same($r->trace, $before);
         Check::reason(fn () => $r->builder->register($r->declaration('late')), 'composition_frozen');
         Check::reason(fn (): CompiledComposition => $r->builder->compile(), 'composition_frozen');
-        $r->trace[] = ['review-F2' => ReviewRegression::profileCapabilities($r->decorated)];
+        $r->trace[] = ['profileCapabilities' => RuntimeRegressions::profileCapabilities($r->decorated)];
     }
 
     public static function snapshots(RuntimeRig $r): void
@@ -516,7 +506,7 @@ final class Scenarios
         $restores = array_values(array_filter($r->trace, static fn ($s): bool => str_starts_with($s, 'restore:')));
         Check::same($restores, ['restore:h2:B', 'restore:h1:B', 'restore:db:B', 'restore:cache:B']);
         Check::same(array_values($r->cells), ['A', 'A', 'A', 'A']);
-        Check::same(count(array_filter($r->observations, fn ($o): bool => $o->kind === 'entered' && $o->subject?->context?->identity->id === 'B')), 0);
+        Check::same(count(array_filter($r->observations, fn ($o): bool => $o->kind === ObservationKind::Entered && $o->subject?->context?->identity->id === 'B')), 0);
         $r->tenant->restore($a);
     }
 
@@ -526,7 +516,7 @@ final class Scenarios
         $guard = $r->runtime->guard();
         $r->observerThrows = $r->diagnosticThrows = $r->reenterObserver = true;
         $r->onObserve = function (RuntimeObservation $o) use ($r): void {
-            if (in_array($o->kind, ['entered', 'restored'], true)) {
+            if (in_array($o->kind, [ObservationKind::Entered, ObservationKind::Restored], true)) {
                 // Publication and generation precede observation, current is deliberately protected.
                 Check::same(new ReflectionProperty($r->runtime, 'published')->getValue($r->runtime), $o->subject);
                 Check::truth(new ReflectionProperty($r->runtime, 'generation')->getValue($r->runtime) > 1, 'generation published');
@@ -535,7 +525,7 @@ final class Scenarios
         $e = new LogicException('original callback SECRET');
         Check::same(Check::failure(fn (): mixed => $r->tenant->run(RuntimeRig::selection('B'), RuntimeRig::purpose(), static fn (): never => throw $e)), $e);
         Check::reason(fn () => $guard->check(), 'stale_handle');
-        Check::same(array_column(array_slice($r->observations, 1), 'kind'), ['entered', 'callback_failed', 'restored']);
+        Check::same(array_map(static fn (RuntimeObservation $o): ObservationKind => $o->kind, array_slice($r->observations, 1)), [ObservationKind::Entered, ObservationKind::CallbackFailed, ObservationKind::Restored]);
         Check::same($r->observerFailures, []);
         Check::truth(count($r->reentryReasons) >= 9, 'all observation reentry exercised');
         Check::same(array_unique($r->reentryReasons), [0 => 'transition_in_progress']);

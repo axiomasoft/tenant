@@ -12,6 +12,7 @@ use Tenant\Contracts\Runtime\Facility;
 use Tenant\Contracts\Runtime\FrameState;
 use Tenant\Contracts\Runtime\PhaseContext;
 use Tenant\Contracts\Runtime\RestoreContext;
+use Tenant\Enums\ContextKind;
 use Tenant\Laravel\Internal\Configuration\FrameworkConfig;
 
 /** @internal Whole-store snapshots/forget-driver, separated for every frame. */
@@ -32,7 +33,7 @@ final readonly class CacheFacility implements Facility
 
     public function activate(PhaseContext $context, FrameState $state): void
     {
-        $facet = $context->candidate()->kind === 'active' ? ResourceScopeAccess::fromPhase($context) : null;
+        $facet = $context->candidate()->kind === ContextKind::Active ? ResourceScopeAccess::fromPhase($context) : null;
         foreach ($this->stores($state) as $name => $store) {
             $prefix = $store['tenant_base_prefix'] ?? '';
             if (! is_string($prefix)) {

@@ -9,6 +9,7 @@ use Override;
 use Packman\Attributes\Api;
 use Packman\Config\Contracts\OptionsFactory;
 use Packman\Config\Laravel\ConfigurationValidator;
+use Tenant\Laravel\Enums\RuntimeProfile;
 
 /**
  * Immutable compiled configuration snapshot for `axiomasoft/tenant-laravel`.
@@ -31,7 +32,7 @@ final readonly class TenantOptions implements OptionsFactory
         public TenantFacilitiesOptions $facilities = new TenantFacilitiesOptions,
         public string $storageDriver = 'local',
         public array $shared = [],
-        public string $runtimeProfile = 'laravel-pg-database',
+        public RuntimeProfile $runtimeProfile = RuntimeProfile::PgDatabase,
         public string|array|null $databaseSearchPath = null,
     ) {}
 
@@ -52,7 +53,7 @@ final readonly class TenantOptions implements OptionsFactory
             'facilities' => [],
             'storage_driver' => 'local',
             'shared' => [],
-            'runtime_profile' => 'laravel-pg-database',
+            'runtime_profile' => RuntimeProfile::PgDatabase->value,
             'database_search_path' => null,
         ], $config);
 
@@ -81,11 +82,11 @@ final readonly class TenantOptions implements OptionsFactory
         }
 
         $shared = self::sharedMap($validator, $path.'.shared', $config['shared']);
-        $runtimeProfile = $config['runtime_profile'];
+        $runtimeProfile = is_string($config['runtime_profile']) ? RuntimeProfile::tryFrom($config['runtime_profile']) : null;
 
-        if (! is_string($runtimeProfile) || ! in_array($runtimeProfile, ['laravel-pg-database', 'laravel-scoped'], true)) {
-            $validator->add(path: $path.'.runtime_profile', message: 'must be "laravel-pg-database" or "laravel-scoped"');
-            $runtimeProfile = 'laravel-pg-database';
+        if ($runtimeProfile === null) {
+            $validator->add(path: $path.'.runtime_profile', message: 'must be "'.implode('" or "', array_column(RuntimeProfile::cases(), 'value')).'"');
+            $runtimeProfile = RuntimeProfile::PgDatabase;
         }
 
         $databaseSearchPath = null;
@@ -101,7 +102,7 @@ final readonly class TenantOptions implements OptionsFactory
 
         $facilities = TenantFacilitiesOptions::fromArray($rawFacilities, $path.'.facilities');
 
-        if ($runtimeProfile === 'laravel-scoped') {
+        if ($runtimeProfile === RuntimeProfile::Scoped) {
             if ($facilities->database) {
                 $validator->add(path: $path.'.facilities.database', message: 'must be false for the laravel-scoped runtime profile');
             }

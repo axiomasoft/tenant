@@ -6,6 +6,7 @@ namespace Tenant\Postgres\Internal\Claim;
 
 use Packman\Attributes\Internal;
 use Tenant\Postgres\Admission;
+use Tenant\Postgres\Enums\OperationStatus;
 use Tenant\Postgres\Exceptions\Claim\PoolExhausted;
 use Tenant\Postgres\Internal\Pool\PendingPool;
 use Tenant\Postgres\OperationKey;
@@ -24,7 +25,7 @@ final readonly class ClaimWithPool
             return $this->claims->claim($intent, $key, $admission);
         } catch (PoolExhausted) {
             $receipt = $this->pool->allocate($intent, $key, $admission);
-            if ($receipt->status !== 'succeeded') {
+            if ($receipt->status !== OperationStatus::Succeeded) {
                 return $receipt;
             }
 

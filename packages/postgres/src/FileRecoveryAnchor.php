@@ -7,9 +7,9 @@ namespace Tenant\Postgres;
 use Closure;
 use Packman\Attributes\Api;
 use RuntimeException;
-use Tenant\Exceptions\RecoveryUnsupported;
-use Tenant\Exceptions\RetentionHistoryMissing;
 use Tenant\Postgres\Contracts\Lifecycle\RecoveryAnchor;
+use Tenant\Postgres\Exceptions\RecoveryUnsupported;
+use Tenant\Postgres\Exceptions\RetentionHistoryMissing;
 
 /** Keep on independent durable storage, never inside the catalog backup/restore cohort. */
 #[Api(since: '1.0')]

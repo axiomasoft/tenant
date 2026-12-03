@@ -8,7 +8,7 @@ use Packman\Attributes\Api;
 use RuntimeException;
 use Tenant\Exceptions\TenantFailure;
 
-/** Internal compatibility category. Public ports emit the frozen IdempotencyConflict type. */
+/** Internal compatibility category. Public ports emit IdempotencyConflict. */
 #[Api(since: '1.0')]
 class ClaimConflict extends TenantFailure
 {

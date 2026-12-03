@@ -14,6 +14,7 @@ use LogicException;
 use Tenant\Contracts\Runtime\TenantRuntime;
 use Tenant\Contracts\Verification\BindingVerifier;
 use Tenant\Data\Context\Purpose;
+use Tenant\Enums\ContextKind;
 use Tenant\Exceptions\Context\ScopeRequired;
 
 uses(ScopedLaravelTestCase::class);
@@ -57,7 +58,7 @@ final class HostScopedRecord extends Model
     private static function currentTenant(): string
     {
         $current = Container::getInstance()->make(TenantRuntime::class)->current();
-        if ($current->kind !== 'active' || $current->context?->identity->namespace !== 'test') {
+        if ($current->kind !== ContextKind::Active || $current->context?->identity->namespace !== 'test') {
             throw new ScopeRequired;
         }
 
@@ -110,7 +111,7 @@ it('supplies and restores context for host-owned Eloquent row scopes and stamps'
         expect(HostScopedRecord::query()->orderBy('id')->pluck('value')->all())->toBe(['from-a', 'new-a']);
     });
 
-    expect($runtime->current()->kind)->toBe('missing');
+    expect($runtime->current()->kind)->toBe(ContextKind::Missing);
     $runtime->run($this->selection('b'), $purpose, static function (): void {
         expect(HostScopedRecord::query()->orderBy('id')->pluck('value')->all())->toBe(['from-b', 'new-b']);
     });
@@ -191,7 +192,7 @@ it('preserves host and named central connections without creating a tenant datab
         });
     }
 
-    expect($runtime->current()->kind)->toBe('missing')
+    expect($runtime->current()->kind)->toBe(ContextKind::Missing)
         ->and($database->getDefaultConnection())->toBe($default)
         ->and($database->connection('central'))->toBe($central)
         ->and($central->table('authority_records')->orderBy('id')->pluck('value')->all())->toBe(['a', 'b', 'central', 'a'])

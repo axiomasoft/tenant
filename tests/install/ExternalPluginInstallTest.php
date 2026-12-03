@@ -16,6 +16,7 @@ use Tenant\Data\Context\Purpose;
 use Tenant\Data\Context\ResolvedIsolation;
 use Tenant\Data\Context\Selection;
 use Tenant\Data\Verification\BindingExpectation;
+use Tenant\Enums\ContextKind;
 use Tenant\Exceptions\Context\ContextDenied;
 use Tenant\Runtime\SafeTenantRuntime;
 
@@ -83,7 +84,7 @@ it('publishes, nests and restores an organization city through the extension SPI
     };
     $runtime = new SafeTenantRuntime($resolver, $builder->compile());
 
-    expect($runtime->current()->kind)->toBe('missing');
+    expect($runtime->current()->kind)->toBe(ContextKind::Missing);
 
     $org = new IsolationIdentity('org', 'org-a');
     $profile = new ProfileRef('php-scoped', 1);
@@ -127,11 +128,11 @@ it('publishes, nests and restores an organization city through the extension SPI
         ['org', 'org-a', 'north'],
         ['org', 'org-a', 'north'],
     ])->and($deniedCalls)->toBe(0)
-        ->and($runtime->current()->kind)->toBe('missing');
+        ->and($runtime->current()->kind)->toBe(ContextKind::Missing);
 
     $otherOrg = Selection::tenant(new IsolationIdentity('org', 'org-b'), $profile, extensions: [
         new ExtensionRef('acme:city', 1, true, ['city' => 'east']),
     ]);
     expect(fn () => $runtime->run($otherOrg, $purpose, $readCity))->toThrow(ContextDenied::class)
-        ->and($runtime->current()->kind)->toBe('missing');
+        ->and($runtime->current()->kind)->toBe(ContextKind::Missing);
 });

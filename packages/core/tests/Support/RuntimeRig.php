@@ -32,6 +32,8 @@ use Tenant\Data\Runtime\Diagnostic;
 use Tenant\Data\Runtime\FrameToken;
 use Tenant\Data\Runtime\RuntimeObservation;
 use Tenant\Data\Verification\BindingExpectation;
+use Tenant\Enums\IsolationMode;
+use Tenant\Enums\ParticipantStage;
 use Tenant\Exceptions\Context\SelectionLost;
 use Tenant\Exceptions\TenantFailure;
 use Tenant\Runtime\SafeTenantRuntime;
@@ -110,7 +112,7 @@ final class RuntimeRig
 
             public function observe(RuntimeObservation $o): void
             {
-                $this->rig->trace[] = 'O1:'.$o->kind;
+                $this->rig->trace[] = 'O1:'.$o->kind->value;
                 if ($this->rig->reenterObserver) {
                     foreach ([$this->rig->tenant->current(...), fn (): FrameToken => $this->rig->tenant->enter(RuntimeRig::selection('A'), RuntimeRig::purpose()), fn () => $this->rig->tenant->restore(new FrameToken)] as $call) {
                         try {
@@ -132,7 +134,7 @@ final class RuntimeRig
 
             public function observe(RuntimeObservation $o): void
             {
-                $this->rig->trace[] = 'O2:'.$o->kind.':'.($o->subject?->context?->identity->id ?? $o->subject?->kind ?? 'null');
+                $this->rig->trace[] = 'O2:'.$o->kind->value.':'.($o->subject?->context?->identity->id ?? $o->subject?->kind->value ?? 'null');
                 $this->rig->observations[] = $o;
                 if ($this->rig->onObserve !== null) {
                     try {
@@ -181,7 +183,7 @@ final class RuntimeRig
         return $this->tenant->enter(self::selection($id), self::purpose());
     }
 
-    public function declaration(string $id, string $stage = '', array $provides = [], array $requires = [], array $slots = [], array $before = [], array $after = [], ?string $replaces = null, int $spi = 1): ParticipantDeclaration
+    public function declaration(string $id, ?ParticipantStage $stage = null, array $provides = [], array $requires = [], array $slots = [], array $before = [], array $after = [], ?string $replaces = null, int $spi = 1): ParticipantDeclaration
     {
         $factory = new class($this, $id) implements ParticipantFactory
         {
@@ -196,7 +198,7 @@ final class RuntimeRig
             }
         };
 
-        return new ParticipantDeclaration('acme:'.$id, $spi, $stage ?: (str_starts_with($id, 'h') ? 'product' : 'resource'), $provides, $requires, $slots, $before, $after, $replaces, $factory);
+        return new ParticipantDeclaration('acme:'.$id, $spi, $stage ?? (str_starts_with($id, 'h') ? ParticipantStage::Product : ParticipantStage::Resource), $provides, $requires, $slots, $before, $after, $replaces, $factory);
     }
 }
 
@@ -225,10 +227,10 @@ final class FixedResolver implements ContextResolver
         if (isset($this->purposeDenied[$purpose->id]) || isset($this->denied[$id])) {
             throw new TenantFailure('denied');
         }
-        if ($selection->mode === 'central') {
+        if ($selection->mode === IsolationMode::Central) {
             return new ResolvedIsolation(ContextState::central(), new FacetBindings([]));
         }
-        if ($selection->mode === 'single' && $id !== 'A') {
+        if ($selection->mode === IsolationMode::Single && $id !== 'A') {
             throw new TenantFailure('denied');
         }
         $record = $this->catalog[$id] ?? throw new TenantFailure('unavailable');
@@ -247,7 +249,7 @@ final class RecordingFacility implements Facility
         $this->rig->retainedPhase = $context;
         $this->rig->states[] = $state;
         $state->put('original', $this->rig->cells[$this->id] ?? 'missing');
-        $state->put('target', $context->candidate()->context?->identity->id ?? $context->candidate()->kind);
+        $state->put('target', $context->candidate()->context?->identity->id ?? $context->candidate()->kind->value);
         $value = $state->get('target');
         if (str_starts_with($this->id, 'h')) {
             foreach ($context->candidate()->context?->extensions ?? [] as $extension) {
