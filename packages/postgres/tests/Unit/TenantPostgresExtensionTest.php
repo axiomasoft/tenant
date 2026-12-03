@@ -27,7 +27,7 @@ it('declares central platform SchemaSet and inspects TenantPostgresExtension fac
         ->and(is_dir($sets[0]->path))->toBeTrue();
 
     $migrations = glob($sets[0]->path.'/*.php');
-    expect($migrations)->toBeArray()->toHaveCount(5);
+    expect($migrations)->toBeArray()->toHaveCount(8);
 
     $profile = ExtensionInspector::inspect(new TenantPostgresExtension);
 

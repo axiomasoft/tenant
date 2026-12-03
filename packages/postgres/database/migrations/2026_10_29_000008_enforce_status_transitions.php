@@ -36,35 +36,49 @@ return new class extends PackmanMigration
 
     private const array OPERATION_TABLES = ['tenant_pg_operations', 'tenant_pg_provision_attempts', 'tenant_pg_lifecycle_operations'];
 
+    /** @var list<string> */
+    public const array EFFECTS = ['none', 'archived', 'dropped', 'quarantined', 'verified', 'verified_pool'];
+
     public function up(): void
     {
-        $this->guard('tenant_pg_enforce_resource_transition', self::RESOURCE, 'tenant_pg_resources', 'tenant_pg_resources_status_transition');
+        // Older catalogs admitted active resources under the same rules as ready resources.
+        DB::table('tenant_pg_resources')->where('status', 'active')->update(['status' => 'ready']);
+        $this->constrain('tenant_pg_resources', 'status', array_keys(self::RESOURCE));
+        $this->constrain('tenant_pg_lifecycle_outbox', 'effect', self::EFFECTS);
+        $this->function('tenant_pg_enforce_resource_transition', self::RESOURCE);
+        $this->trigger('tenant_pg_resources', 'tenant_pg_enforce_resource_transition');
 
+        $this->function('tenant_pg_enforce_operation_transition', self::OPERATION);
         foreach (self::OPERATION_TABLES as $table) {
-            if ($table === self::OPERATION_TABLES[0]) {
-                $this->function('tenant_pg_enforce_operation_transition', self::OPERATION);
-            }
-            DB::statement("CREATE TRIGGER {$table}_status_transition BEFORE UPDATE OF status ON {$table}
-                FOR EACH ROW WHEN (OLD.status IS DISTINCT FROM NEW.status)
-                EXECUTE FUNCTION tenant_pg_enforce_operation_transition()");
+            $this->constrain($table, 'status', array_keys(self::OPERATION));
+            $this->constrain($table, 'observed_effect', self::EFFECTS);
+            $this->trigger($table, 'tenant_pg_enforce_operation_transition');
         }
     }
 
     public function down(): void
     {
         foreach (self::OPERATION_TABLES as $table) {
-            DB::statement("DROP TRIGGER IF EXISTS {$table}_status_transition ON {$table}");
+            DB::statement("DROP TRIGGER {$table}_status_transition ON {$table}");
+            DB::statement("ALTER TABLE {$table} DROP CONSTRAINT {$table}_status_check, DROP CONSTRAINT {$table}_observed_effect_check");
         }
-        DB::statement('DROP FUNCTION IF EXISTS tenant_pg_enforce_operation_transition()');
-        DB::statement('DROP TRIGGER IF EXISTS tenant_pg_resources_status_transition ON tenant_pg_resources');
-        DB::statement('DROP FUNCTION IF EXISTS tenant_pg_enforce_resource_transition()');
+        DB::statement('DROP FUNCTION tenant_pg_enforce_operation_transition()');
+        DB::statement('DROP TRIGGER tenant_pg_resources_status_transition ON tenant_pg_resources');
+        DB::statement('DROP FUNCTION tenant_pg_enforce_resource_transition()');
+        DB::statement('ALTER TABLE tenant_pg_resources DROP CONSTRAINT tenant_pg_resources_status_check');
+        DB::statement('ALTER TABLE tenant_pg_lifecycle_outbox DROP CONSTRAINT tenant_pg_lifecycle_outbox_effect_check');
     }
 
-    /** @param array<string, list<string>> $table */
-    private function guard(string $function, array $table, string $on, string $trigger): void
+    /** @param list<string> $values */
+    private function constrain(string $table, string $column, array $values): void
     {
-        $this->function($function, $table);
-        DB::statement("CREATE TRIGGER {$trigger} BEFORE UPDATE OF status ON {$on}
+        $allowed = implode("', '", $values);
+        DB::statement("ALTER TABLE {$table} ADD CONSTRAINT {$table}_{$column}_check CHECK ({$column} IN ('{$allowed}'))");
+    }
+
+    private function trigger(string $table, string $function): void
+    {
+        DB::statement("CREATE TRIGGER {$table}_status_transition BEFORE UPDATE OF status ON {$table}
             FOR EACH ROW WHEN (OLD.status IS DISTINCT FROM NEW.status)
             EXECUTE FUNCTION {$function}()");
     }

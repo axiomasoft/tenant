@@ -1,6 +1,6 @@
 # PostgreSQL catalog
 
-The tables below are created by the five migrations in `Tenant\Postgres\PostgresSchema::migrationPath()`.
+The tables below are created by the migrations in `Tenant\Postgres\PostgresSchema::migrationPath()`.
 Only `axiomasoft/tenant-postgres` writes to them. Treat them as internal: read receipts through
 `ProvisioningOwner`, not with SQL.
 
@@ -14,6 +14,10 @@ Only `axiomasoft/tenant-postgres` writes to them. Treat them as internal: read r
 | `tenant_pg_control` | Row `id = 1` with the catalog's `recovery_generation`, which must match the external anchor. |
 | `tenant_pg_lifecycle_operations` | Export, delete and unactivated-drop operations: kind, purpose, target, `status`, `observed_effect`, `cancel_requested`, export reference and manifest, and the original backend PID, backend start time and database OID. |
 | `tenant_pg_lifecycle_outbox` | One row per final lifecycle receipt: resource, incarnation, effect and receipt version. |
+
+Run the catalog migrations on the existing catalog connection to upgrade in place. The status migration
+normalizes the legacy resource status `active` to `ready`. Any other unknown status or effect stops the
+migration transaction. Review the affected rows before retrying.
 
 ## Status values
 
