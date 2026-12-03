@@ -93,7 +93,7 @@ function claimRecoveryFrom(string $status, array $changed = []): object
     if ($changed !== []) {
         $resource->update($changed);
     }
-    (new RecoveryTarget($connection))->claim($row, 'inc:recovered', 'route:2', 'gen-2');
+    new RecoveryTarget($connection)->claim($row, 'inc:recovered', 'route:2', 'gen-2');
 
     return $connection->table('tenant_pg_resources')->where('id', VerifiedDropCatalog::ResourceId)->first();
 }

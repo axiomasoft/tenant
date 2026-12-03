@@ -150,7 +150,7 @@ final readonly class RecoveryOperator
                 $revision = (string) Str::uuid7();
                 $rowRef = DbRow::str($row, 'resource_ref');
                 // Durable claim before the marker changes; partial completion stays quarantined.
-                (new RecoveryTarget($this->catalog))->claim($row, $incarnation, $revision, $generation);
+                new RecoveryTarget($this->catalog)->claim($row, $incarnation, $revision, $generation);
                 // Reuse the provisioning exact-marker CAS writer; restore is a different expected
                 // source marker, not a second stamping engine.
                 $writer = new MarkerWriter(new ConnectionFactory(new Container), $route, $this->runtimeRole, $generation, $marker, $fence);
