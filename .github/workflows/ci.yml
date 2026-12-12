@@ -1,6 +1,7 @@
 # One workflow, one required check: "CI gate".
 #
-#   changes ─┬─ quality (PHP 8.6) ─┬─ sqlite (PHP 8.4, 8.6)
+#   changes ─┬─ workflow lint (actionlint, zizmor)
+#            ├─ quality (PHP 8.6) ─┬─ sqlite (PHP 8.4, 8.6)
 #            │                     └─ postgres (PostgreSQL 19 × PHP 8.4, 8.6)
 #            └─ docs (VitePress build)
 #   all of the above ─ CI gate
@@ -47,6 +48,7 @@ jobs:
     outputs:
       code: ${{ github.event_name != 'pull_request' || steps.filter.outputs.code == 'true' }}
       docs: ${{ github.event_name != 'pull_request' || steps.filter.outputs.docs == 'true' }}
+      workflows: ${{ github.event_name != 'pull_request' || steps.filter.outputs.workflows == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -76,6 +78,30 @@ jobs:
               - 'package.json'
               - 'package-lock.json'
               - '.github/workflows/ci.yml'
+            workflows:
+              - '.github/**'
+
+  workflow-lint:
+    name: Workflow lint
+    needs: changes
+    if: needs.changes.outputs.workflows == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: actionlint
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color
+      - name: zizmor
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          inputs: .github
+          online-audits: "false"
+          advanced-security: "false"
+          annotations: "true"
+          version: "1.33.1"
+          persona: regular
 
   quality:
     name: Quality gate
@@ -87,7 +113,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-php
+      - uses: $/.github/actions/setup-php
       - name: Cache PHPStan results
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -117,7 +143,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-php
+      - uses: $/.github/actions/setup-php
         with:
           php-version: ${{ matrix.php }}
       - run: vendor/bin/pest --exclude-group=pg --fail-on-skipped --fail-on-incomplete --fail-on-deprecation --fail-on-risky
@@ -151,7 +177,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-php
+      - uses: $/.github/actions/setup-php
         with:
           php-version: ${{ matrix.php }}
       - run: vendor/bin/pest --group=pg --fail-on-skipped --fail-on-incomplete --fail-on-deprecation --fail-on-risky
@@ -176,7 +202,7 @@ jobs:
   gate:
     name: ${{ inputs.quality_only && 'Quality-only result' || 'CI gate' }}
     if: always()
-    needs: [changes, quality, sqlite, postgres, docs]
+    needs: [changes, workflow-lint, quality, sqlite, postgres, docs]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
