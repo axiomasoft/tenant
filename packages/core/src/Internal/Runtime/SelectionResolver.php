@@ -11,7 +11,6 @@ use Tenant\Contracts\Context\ContextResolver;
 use Tenant\Contracts\Context\ExtensionDecoder;
 use Tenant\Contracts\Verification\BindingVerifier;
 use Tenant\Data\Composition\CapabilityId;
-use Tenant\Data\Context\ExtensionRef;
 use Tenant\Data\Context\Purpose;
 use Tenant\Data\Context\ResolvedIsolation;
 use Tenant\Data\Context\Selection;
@@ -25,6 +24,7 @@ use Tenant\Exceptions\TenantFailure;
 use Tenant\Exceptions\Verification\BindingMismatch;
 use Tenant\Exceptions\Verification\StaleIncarnation;
 use Tenant\Exceptions\Verification\StaleRoute;
+use Tenant\Internal\Validation\Validate;
 
 /**
  * @internal Resolves a selection through the host resolver and proves the result matches it:
@@ -72,7 +72,7 @@ final readonly class SelectionResolver
         if ($context->profile->id !== $selection->expectedProfile->id || $context->profile->version !== $selection->expectedProfile->version) {
             throw new UnsupportedProfile;
         }
-        if (! self::sameExtensions($context->extensions, $selection->extensions)) {
+        if (! Validate::sameExtensions($context->extensions, $selection->extensions)) {
             throw new SelectionLost;
         }
         $expected = $selection->expectedBinding;
@@ -86,33 +86,6 @@ final readonly class SelectionResolver
         }
 
         return $resolved;
-    }
-
-    /**
-     * @param  list<ExtensionRef>  $actual
-     * @param  list<ExtensionRef>  $expected
-     */
-    private static function sameExtensions(array $actual, array $expected): bool
-    {
-        if (count($actual) !== count($expected)) {
-            return false;
-        }
-        foreach ($expected as $index => $reference) {
-            $other = $actual[$index];
-            if ($other->type !== $reference->type || $other->version !== $reference->version || $other->required !== $reference->required) {
-                return false;
-            }
-            $actualRefs = $other->refs;
-            $expectedRefs = $reference->refs;
-            // Maps have no insertion order semantics; opaque values never undergo numeric coercion.
-            ksort($actualRefs, SORT_STRING);
-            ksort($expectedRefs, SORT_STRING);
-            if ($actualRefs !== $expectedRefs) {
-                return false;
-            }
-        }
-
-        return true;
     }
 
     public function verifyBinding(Selection $selection, ResolvedIsolation $resolved): void

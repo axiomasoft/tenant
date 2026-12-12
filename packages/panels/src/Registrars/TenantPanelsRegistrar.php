@@ -21,6 +21,6 @@ final class TenantPanelsRegistrar implements PackageRegistrar
     public function register(Application $app): void
     {
         // Resolve host-owned runtime, scope mapping and admission only when the adapter is used.
-        $app->singletonIf(PanelTenant::class);
+        $app->scopedIf(PanelTenant::class);
     }
 }

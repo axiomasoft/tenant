@@ -80,7 +80,7 @@ final readonly class PanelTenant
 
         $scope = $this->scopes->resolve($panel, $context);
         $centralScope = in_array($scope->id(), ['global', 'system'], true);
-        if (($context->kind === ContextKind::Central) !== $centralScope || serialize($this->runtime->current()) !== serialize($context)) {
+        if (($context->kind === ContextKind::Central) !== $centralScope || ! $this->runtime->current()->equals($context)) {
             throw new ContextDenied;
         }
 
@@ -89,7 +89,7 @@ final readonly class PanelTenant
             || $admission->tenant->id() !== $scope->id()
             || $admission->scopeType !== $scopeType
             || $admission->scopeId !== $scopeId
-            || serialize($this->runtime->current()) !== serialize($context)) {
+            || ! $this->runtime->current()->equals($context)) {
             throw new ContextDenied;
         }
 

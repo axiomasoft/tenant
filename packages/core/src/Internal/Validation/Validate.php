@@ -11,6 +11,33 @@ use Tenant\Data\Context\ExtensionRef;
 #[Internal]
 final class Validate
 {
+    /**
+     * @param  list<ExtensionRef>  $actual
+     * @param  list<ExtensionRef>  $expected
+     */
+    public static function sameExtensions(array $actual, array $expected): bool
+    {
+        if (count($actual) !== count($expected)) {
+            return false;
+        }
+        foreach ($expected as $index => $reference) {
+            $other = $actual[$index];
+            if ($other->type !== $reference->type || $other->version !== $reference->version || $other->required !== $reference->required) {
+                return false;
+            }
+            $actualRefs = $other->refs;
+            $expectedRefs = $reference->refs;
+            // Maps have no insertion order semantics; opaque values never undergo numeric coercion.
+            ksort($actualRefs, SORT_STRING);
+            ksort($expectedRefs, SORT_STRING);
+            if ($actualRefs !== $expectedRefs) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     /** @param array<mixed> $extensions */
     public static function extensions(array $extensions): void
     {

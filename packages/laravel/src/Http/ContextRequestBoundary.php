@@ -94,7 +94,7 @@ final readonly class ContextRequestBoundary
 
     private function assertContext(ContextState $expected): void
     {
-        if (serialize($this->runtime->current()) !== serialize($expected)) {
+        if (! $this->runtime->current()->equals($expected)) {
             new ProcessBoundary($this->runtime)->stop();
         }
     }

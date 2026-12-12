@@ -12,29 +12,6 @@ The provider registers `Tenant\Panels\PanelTenant` lazily. The host supplies:
 - Packman's `PanelRegistry` and `PanelAdmitter`, normally backed by a host `PanelAdmissionGate`;
 - a `Tenant\Panels\Contracts\PanelScopeResolver` that maps the active context to Packman's `ScopeRef`.
 
-```php
-use Packman\Context\Data\ScopeRef;
-use Packman\Panels\Builder\Panel;
-use Tenant\Data\Context\ContextState;
-use Tenant\Enums\ContextKind;
-use Tenant\Exceptions\Context\ScopeRequired;
-use Tenant\Panels\Contracts\PanelScopeResolver;
-
-$this->app->singleton(PanelScopeResolver::class, static fn () => new class implements PanelScopeResolver {
-    public function resolve(Panel $panel, ContextState $context): ScopeRef
-    {
-        if ($context->kind === ContextKind::Central) {
-            return new ScopeRef('global');
-        }
-
-        $identity = ($context->context ?? throw new ScopeRequired)->identity;
-
-        // Use this encoding only if your authorization policy uses the same keys.
-        return new ScopeRef($identity->namespace.':'.$identity->id);
-    }
-});
-```
-
 The resolver maps the context that is already active. It must not switch tenants or read request input.
 `global` and `system` are reserved for central contexts. No default resolver is installed, because each
 host owns its authorization identity model.
@@ -50,12 +27,15 @@ Applications can give Packman and other consumers the same view without opening 
 ```php
 use Packman\Context\Contracts\ContextResolverInterface;
 use Tenant\Contracts\Runtime\TenantRuntime;
+use Tenant\Panels\Contracts\PanelScopeResolver;
+use Tenant\Panels\RuntimePanelScopeResolver;
 use Tenant\Runtime\RuntimeScopeResolver;
 
-$this->app->singleton(RuntimeScopeResolver::class, static fn ($app) =>
+$this->app->scoped(RuntimeScopeResolver::class, static fn ($app) =>
     new RuntimeScopeResolver($app->make(TenantRuntime::class), namespace: 'org')
 );
 $this->app->alias(RuntimeScopeResolver::class, ContextResolverInterface::class);
+$this->app->scoped(PanelScopeResolver::class, RuntimePanelScopeResolver::class);
 ```
 
 | Published state | Default scope | With `namespace: 'org'` |
@@ -71,10 +51,11 @@ Choose the local form only when the receiving stores already use the same IDs in
 Changing the encoding changes authorization, queue and cache keys. Check each destination's length
 and character limits before switching.
 
-Use the same mapping for panel admission by injecting `RuntimeScopeResolver` into your
-`PanelScopeResolver` and returning `$this->scopes->current()` inside `resolve()`.
+The optional `RuntimePanelScopeResolver` uses the same projection on the verified panel frame.
+For panel-specific keys implement `PanelScopeResolver` instead. The bridge is scoped to the
+request or job, so a resident worker can replace a host binding between executions.
 With the corresponding consumer adapters installed, choose `AzGuard\Tenancy\PackmanTenantResolver`
-for request resolution, `Vaulter\Tenancy\PackmanTenantResolver` for `vaulter.tenancy.resolver`
+for a host-owned panel tenant, `Vaulter\Tenancy\PackmanTenantResolver` for `vaulter.tenancy.resolver`
 and `Chatom\Spaces\PackmanTenantContext` for `chatom.tenancy.context`. Each is opt-in.
 Enter the trusted Tenant frame before request middleware or queue processing. The adapters
 only read it. Membership, database isolation and job restoration remain host responsibilities.

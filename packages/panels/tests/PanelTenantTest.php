@@ -23,10 +23,12 @@ use Tenant\Exceptions\Context\ScopeRequired;
 use Tenant\Exceptions\Verification\StaleIncarnation;
 use Tenant\Panels\Contracts\PanelScopeResolver;
 use Tenant\Panels\PanelTenant;
+use Tenant\Panels\RuntimePanelScopeResolver;
 use Tenant\Panels\TenantPanelsServiceProvider;
 use Tenant\Panels\Tests\Fixtures\PanelHost;
 use Tenant\Panels\Tests\Fixtures\PanelUser;
 use Tenant\Panels\Tests\PanelTestCase;
+use Tenant\Runtime\RuntimeScopeResolver;
 use TenantTests\RuntimeDecorator;
 use TenantTests\RuntimeRig;
 
@@ -195,4 +197,24 @@ it('registers lazily without creating a runtime or default authorization policy'
         ->and($app->bound(TenantRuntime::class))->toBeFalse()
         ->and($app->bound(PanelScopeResolver::class))->toBeFalse()
         ->and($app->bound(PanelAdmitter::class))->toBeFalse();
+});
+
+it('shares the pinned host projection when the panel opts in', function (): void {
+    $host = $this->app->make(PanelHost::class);
+    $scopes = new RuntimeScopeResolver($host->rig->runtime, 'acct');
+    $this->app->instance(PanelScopeResolver::class, new RuntimePanelScopeResolver($scopes));
+    $bridge = $this->app->make(PanelTenant::class);
+
+    $host->rig->tenant->run(RuntimeRig::selection('A'), RuntimeRig::purpose(), function () use ($bridge, $scopes): void {
+        expect($bridge->admit('workspace', new PanelUser, 'team', '7')->tenant->id())
+            ->toBe($scopes->current()->id())->toBe('A');
+    });
+
+    $this->app->forgetScopedInstances();
+    $this->app->instance(PanelScopeResolver::class, $host);
+    $next = $this->app->make(PanelTenant::class);
+    expect($next)->not->toBe($bridge);
+    $host->rig->tenant->run(RuntimeRig::selection('A'), RuntimeRig::purpose(), function () use ($next): void {
+        expect($next->admit('workspace', new PanelUser, 'team', '7')->tenant->id())->toBe('acct:A');
+    });
 });

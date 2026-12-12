@@ -9,6 +9,7 @@ use Packman\Context\Contracts\ContextResolverInterface;
 use Packman\Context\Data\ScopeRef;
 use Packman\Context\Exceptions\ScopeUnavailableException;
 use Tenant\Contracts\Runtime\TenantRuntime;
+use Tenant\Data\Context\ContextState;
 use Tenant\Enums\ContextKind;
 
 /** A read-only view of the published frame. Pin a namespace only for stores keyed by local IDs. */
@@ -22,7 +23,12 @@ final readonly class RuntimeScopeResolver implements ContextResolverInterface
 
     public function current(): ScopeRef
     {
-        $state = $this->runtime->current();
+        return $this->project($this->runtime->current());
+    }
+
+    /** Map an already verified frame with the same namespace policy used by current(). */
+    public function project(ContextState $state): ScopeRef
+    {
         if ($state->kind === ContextKind::Central) {
             return new ScopeRef('global');
         }
