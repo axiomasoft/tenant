@@ -85,20 +85,29 @@ final readonly class PanelTenant
             throw new ContextDenied;
         }
         $centralScope = in_array($scope->id(), ['global', 'system'], true);
-        if (($context->kind === ContextKind::Central) !== $centralScope || ! $this->runtime->current()->equals($context)) {
+        if (($context->kind === ContextKind::Central) !== $centralScope) {
             throw new ContextDenied;
         }
+        $this->assertFrameUnchanged($context);
 
         $admission = $this->admitter->admit($panel, $subject, $scope, $scopeType, $scopeId);
         if ($admission === null
             || $admission->tenant->id() !== $scope->id()
             || $admission->scopeType !== $scopeType
-            || $admission->scopeId !== $scopeId
-            || ! $this->runtime->current()->equals($context)) {
+            || $admission->scopeId !== $scopeId) {
             throw new ContextDenied;
         }
+        // The admitter is host code: it must neither enter nor restore a frame.
+        $this->assertFrameUnchanged($context);
 
         return new AdmissionResult($scope, $scopeType, $scopeId, $admission->scopedWitness);
+    }
+
+    private function assertFrameUnchanged(ContextState $context): void
+    {
+        if (! $this->runtime->current()->equals($context)) {
+            throw new ContextDenied;
+        }
     }
 
     private function assertScope(Panel $panel, ?string $scopeType, ?string $scopeId): void
