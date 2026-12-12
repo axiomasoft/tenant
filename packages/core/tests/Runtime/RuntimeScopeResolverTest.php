@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Packman\Context\Data\ScopeRef;
 use Packman\Context\Exceptions\ScopeUnavailableException;
 use Tenant\Data\Context\IsolationIdentity;
 use Tenant\Data\Context\ProfileRef;
@@ -15,7 +16,7 @@ it('reads each published frame without selecting or retaining a tenant', functio
     $rig = new RuntimeRig;
     $scopes = new RuntimeScopeResolver($rig->runtime);
     $local = new RuntimeScopeResolver($rig->runtime, 'acct');
-    expect(fn () => $scopes->current())->toThrow(ScopeUnavailableException::class);
+    expect(fn (): ScopeRef => $scopes->current())->toThrow(ScopeUnavailableException::class);
 
     $rig->tenant->run(RuntimeRig::selection('A'), RuntimeRig::purpose(), function () use ($rig, $scopes, $local): void {
         $before = $rig->resolver->lookups;
@@ -26,14 +27,14 @@ it('reads each published frame without selecting or retaining a tenant', functio
             expect($scopes->current()->id())->toBe('acct:B');
         });
         expect($scopes->current()->id())->toBe('acct:A');
-        expect(fn () => $rig->tenant->run(RuntimeRig::selection('B'), RuntimeRig::purpose(), static function () use ($scopes): never {
+        expect(fn (): mixed => $rig->tenant->run(RuntimeRig::selection('B'), RuntimeRig::purpose(), static function () use ($scopes): never {
             expect($scopes->current()->id())->toBe('acct:B');
             throw new RuntimeException('nested boom');
         }))->toThrow(RuntimeException::class, 'nested boom');
         expect($scopes->current()->id())->toBe('acct:A');
     });
 
-    expect(fn () => $local->current())->toThrow(ScopeUnavailableException::class);
+    expect(fn (): ScopeRef => $local->current())->toThrow(ScopeUnavailableException::class);
 
     $rig->tenant->run(Selection::central(new ProfileRef('php-scoped', 1)), RuntimeRig::purpose(), function () use ($local): void {
         expect($local->current()->id())->toBe('global');
@@ -46,8 +47,8 @@ it('keeps namespace and central keys distinct when projecting local IDs', functi
     $local = new RuntimeScopeResolver($rig->runtime, 'acct');
     $selection = Selection::tenant(new IsolationIdentity($namespace, $id), new ProfileRef('php-scoped', 1));
     $rig->tenant->run($selection, RuntimeRig::purpose(), function () use ($local, $rig, $namespace, $id): void {
-        expect(fn () => $local->current())->toThrow(ScopeUnavailableException::class)
-            ->and((new RuntimeScopeResolver($rig->runtime))->current()->id())->toBe($namespace.':'.$id);
+        expect(fn (): ScopeRef => $local->current())->toThrow(ScopeUnavailableException::class)
+            ->and(new RuntimeScopeResolver($rig->runtime)->current()->id())->toBe($namespace.':'.$id);
     });
 })->with([['other', 'A'], ['acct', 'global'], ['acct', 'system']]);
 
@@ -55,6 +56,6 @@ it('keeps the active identity for a single installation', function (): void {
     $rig = new RuntimeRig;
     $selection = Selection::single(new IsolationIdentity('acct', 'A'));
     $rig->tenant->run($selection, RuntimeRig::purpose(), function () use ($rig): void {
-        expect((new RuntimeScopeResolver($rig->runtime))->current()->id())->toBe('acct:A');
+        expect(new RuntimeScopeResolver($rig->runtime)->current()->id())->toBe('acct:A');
     });
 });
