@@ -25,7 +25,7 @@ $tenant->run(
 | [`axiomasoft/tenant-panels`](packages/panels/README.md) | Packman panel entry inside the same runtime. |
 
 Requirements: PHP 8.4 to 8.6 with `intl`; Laravel 12 or 13 for the adapters; PostgreSQL for
-`tenant-postgres` (CI runs PostgreSQL 19).
+`tenant-postgres` (CI runs PostgreSQL 18 and 19).
 
 ```bash
 composer require axiomasoft/tenant-laravel
