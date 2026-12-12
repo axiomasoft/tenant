@@ -6,20 +6,25 @@ inputs:
     description: PHP minor version to install.
     required: false
     default: "8.6"
-  packman-ref:
-    description: Packman tag that the Composer path repositories resolve to.
+  packman-sha:
+    description: Packman commit that the Composer path repositories resolve to.
     required: false
-    default: v0.1.2
+    # Tag v0.1.2. A commit cannot be moved like a tag; update both together.
+    default: d4eaf2ad01d22a822368765d154ae51ff70981f2
 
 runs:
   using: composite
   steps:
     # composer.json resolves axiomasoft/packman* from ../packman/packages/*.
-    - name: Check out Packman ${{ inputs.packman-ref }}
+    - name: Check out Packman ${{ inputs.packman-sha }}
       shell: bash
       env:
-        PACKMAN_REF: ${{ inputs.packman-ref }}
-      run: git clone --quiet --depth 1 --branch "$PACKMAN_REF" https://github.com/axiomasoft/packman.git ../packman
+        PACKMAN_SHA: ${{ inputs.packman-sha }}
+      run: |
+        set -euo pipefail
+        git init --quiet ../packman
+        git -C ../packman fetch --quiet --depth 1 https://github.com/axiomasoft/packman.git "$PACKMAN_SHA"
+        git -C ../packman checkout --quiet --detach FETCH_HEAD
 
     - name: Set up PHP ${{ inputs.php-version }}
       uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
