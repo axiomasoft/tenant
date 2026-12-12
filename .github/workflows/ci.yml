@@ -5,10 +5,10 @@
 #            └─ docs (VitePress build)
 #   all of the above ─ CI gate
 #
-# Pull requests run only the jobs whose paths changed; pushes to main,
-# manual runs and the weekly schedule run everything. Dependency
-# advisories are checked with `composer security:audit`; Dependabot is
-# intentionally not configured.
+# Pull requests run only the jobs whose paths changed; pushes to main and
+# manual runs run everything. There is no schedule: dependency advisories
+# are checked by `composer security:audit` on every code run and deeper
+# runs are started by hand. Dependabot is intentionally not configured.
 name: CI
 
 on:
@@ -21,8 +21,6 @@ on:
         description: Run the quality checks before scheduling a full matrix
         type: boolean
         default: false
-  schedule:
-    - cron: "17 6 * * 1"
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
