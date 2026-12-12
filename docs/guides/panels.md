@@ -42,6 +42,43 @@ host owns its authorization identity model.
 Mark panels that need a tenant with Packman's `->tenantMode(TenantMode::Required)`. `TenantMode::None`
 does not select central automatically; the caller still passes an explicit selection.
 
+## Sharing the current scope
+
+`Tenant\Runtime\RuntimeScopeResolver` reads `TenantRuntime::current()` on every call.
+Applications can give Packman and other consumers the same view without opening a second frame.
+
+```php
+use Packman\Context\Contracts\ContextResolverInterface;
+use Tenant\Contracts\Runtime\TenantRuntime;
+use Tenant\Runtime\RuntimeScopeResolver;
+
+$this->app->singleton(RuntimeScopeResolver::class, static fn ($app) =>
+    new RuntimeScopeResolver($app->make(TenantRuntime::class), namespace: 'org')
+);
+$this->app->alias(RuntimeScopeResolver::class, ContextResolverInterface::class);
+```
+
+| Published state | Default scope | With `namespace: 'org'` |
+| --- | --- | --- |
+| Active `org`, ID `007` | `org:007` | `007` |
+| Active `other`, ID `007` | `other:007` | Refused |
+| Active `org`, ID `global` or `system` | Qualified ID | Refused |
+| Explicit central | `global` | `global` |
+| Missing | Refused | Refused |
+
+Refused projections throw `ScopeUnavailableException`. Single installations use their active identity.
+Choose the local form only when the receiving stores already use the same IDs in one namespace.
+Changing the encoding changes authorization, queue and cache keys. Check each destination's length
+and character limits before switching.
+
+Use the same mapping for panel admission by injecting `RuntimeScopeResolver` into your
+`PanelScopeResolver` and returning `$this->scopes->current()` inside `resolve()`.
+With the corresponding consumer adapters installed, choose `AzGuard\Tenancy\PackmanTenantResolver`
+for request resolution, `Vaulter\Tenancy\PackmanTenantResolver` for `vaulter.tenancy.resolver`
+and `Chatom\Spaces\PackmanTenantContext` for `chatom.tenancy.context`. Each is opt-in.
+Enter the trusted Tenant frame before request middleware or queue processing. The adapters
+only read it. Membership, database isolation and job restoration remain host responsibilities.
+
 ## Run through a panel
 
 ```php

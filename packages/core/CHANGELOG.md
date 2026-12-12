@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added the opt-in `RuntimeScopeResolver` to expose the current frame through Packman, with qualified IDs by default and an explicit namespace for local keys.
+
 - Declared the MIT license in package metadata.
 - Detached PHP array references in immutable contexts, durable references, participant declarations and compiled composition so caller mutations cannot change a frozen target or capability graph.
 - Closed phase capabilities before compensation and observations; rejected retained clones and cross-Fiber access.
