@@ -218,3 +218,17 @@ it('shares the pinned host projection when the panel opts in', function (): void
         expect($next->admit('workspace', new PanelUser, 'team', '7')->tenant->id())->toBe('acct:A');
     });
 });
+
+it('converts unavailable pinned projections into ContextDenied', function (string $namespace, string $id): void {
+    $host = $this->app->make(PanelHost::class);
+    $host->rig->resolver->catalog[$id] = $host->rig->resolver->catalog['A'];
+    $scopes = new RuntimeScopeResolver($host->rig->runtime, 'acct');
+    $this->app->instance(PanelScopeResolver::class, new RuntimePanelScopeResolver($scopes));
+    $bridge = $this->app->make(PanelTenant::class);
+    $selection = Selection::tenant(new IsolationIdentity($namespace, $id), new ProfileRef('php-scoped', 1));
+
+    expect(fn () => $bridge->run('workspace', $selection, new PanelUser, RuntimeRig::purpose(), static fn (): null => null))
+        ->toThrow(ContextDenied::class)
+        ->and($host->seen)->toBe([])
+        ->and($host->rig->runtime->current()->kind)->toBe(ContextKind::Missing);
+})->with([['other', 'A'], ['acct', 'global'], ['acct', 'system']]);

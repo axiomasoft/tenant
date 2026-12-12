@@ -26,6 +26,11 @@ it('reads each published frame without selecting or retaining a tenant', functio
             expect($scopes->current()->id())->toBe('acct:B');
         });
         expect($scopes->current()->id())->toBe('acct:A');
+        expect(fn () => $rig->tenant->run(RuntimeRig::selection('B'), RuntimeRig::purpose(), static function () use ($scopes): never {
+            expect($scopes->current()->id())->toBe('acct:B');
+            throw new RuntimeException('nested boom');
+        }))->toThrow(RuntimeException::class, 'nested boom');
+        expect($scopes->current()->id())->toBe('acct:A');
     });
 
     expect(fn () => $local->current())->toThrow(ScopeUnavailableException::class);

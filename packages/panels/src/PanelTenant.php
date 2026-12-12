@@ -6,6 +6,7 @@ namespace Tenant\Panels;
 
 use Closure;
 use Packman\Attributes\Api;
+use Packman\Context\Exceptions\ScopeUnavailableException;
 use Packman\Panels\Builder\Panel;
 use Packman\Panels\Contracts\Admission\PanelAdmitter;
 use Packman\Panels\Contracts\Registry\PanelRegistry;
@@ -78,7 +79,11 @@ final readonly class PanelTenant
             throw new ContextDenied;
         }
 
-        $scope = $this->scopes->resolve($panel, $context);
+        try {
+            $scope = $this->scopes->resolve($panel, $context);
+        } catch (ScopeUnavailableException) {
+            throw new ContextDenied;
+        }
         $centralScope = in_array($scope->id(), ['global', 'system'], true);
         if (($context->kind === ContextKind::Central) !== $centralScope || ! $this->runtime->current()->equals($context)) {
             throw new ContextDenied;
