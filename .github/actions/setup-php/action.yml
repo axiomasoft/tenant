@@ -9,8 +9,8 @@ inputs:
   packman-sha:
     description: Packman commit that the Composer path repositories resolve to.
     required: false
-    # Tag v0.1.2. A commit cannot be moved like a tag; update both together.
-    default: d4eaf2ad01d22a822368765d154ae51ff70981f2
+    # Main HEAD of axiomasoft/packman.
+    default: 909b7472e57af20eb65e85bbc7434a2c912655bb
 
 runs:
   using: composite

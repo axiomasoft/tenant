@@ -38,7 +38,7 @@
         }
     ],
     "require": {
-        "php": ">=8.4 <8.7",
+        "php": ">=8.5 <8.7",
         "ext-intl": "*",
         "ext-pdo_pgsql": "*",
         "ext-posix": "*",
