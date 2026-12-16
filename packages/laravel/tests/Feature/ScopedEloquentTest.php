@@ -11,6 +11,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Schema\Blueprint;
 use LogicException;
+use Override;
 use Tenant\Contracts\Runtime\TenantRuntime;
 use Tenant\Contracts\Verification\BindingVerifier;
 use Tenant\Data\Context\Purpose;
@@ -25,12 +26,16 @@ uses(ScopedLaravelTestCase::class);
  */
 final class HostScopedRecord extends Model
 {
+    #[Override]
     protected $connection = 'sqlite';
 
+    #[Override]
     protected $table = 'host_records';
 
+    #[Override]
     protected $guarded = [];
 
+    #[Override]
     public $timestamps = false;
 
     protected static function booted(): void
