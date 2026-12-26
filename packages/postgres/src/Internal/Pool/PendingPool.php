@@ -91,10 +91,11 @@ final readonly class PendingPool
                 throw new ClaimUnavailable('Invalid allocated database name.');
             }
             $snapshot = new ResourceSnapshot('pg:'.$id, (string) Str::uuid7(), $intent->templateVersion, $intent->clusterId, $database);
-            $this->connection->table('tenant_pg_resources')->insert(['id' => $id, 'cluster_id' => $intent->clusterId, 'template_version' => $intent->templateVersion, 'status' => ResourceStatus::Provisioning->value, 'signup_key' => $bindToKey ? $hash : null, 'signup_request_digest' => $bindToKey ? $intent->digest() : null, 'signup_cluster_id' => $bindToKey ? $intent->clusterId : null, 'signup_template_id' => $bindToKey ? $intent->templateId : null, 'resource_ref' => $snapshot->resourceRef, 'incarnation' => $snapshot->incarnation, 'database_name' => $snapshot->databaseName, 'route_revision' => '1', 'recovery_generation' => $this->anchor === null ? (string) Str::uuid7() : AnchorHistory::assertCurrent($this->connection, $this->anchor)]);
+            $verifiedGeneration = $this->anchor === null ? null : AnchorHistory::assertCurrent($this->connection, $this->anchor);
+            $this->connection->table('tenant_pg_resources')->insert(['id' => $id, 'cluster_id' => $intent->clusterId, 'template_version' => $intent->templateVersion, 'status' => ResourceStatus::Provisioning->value, 'signup_key' => $bindToKey ? $hash : null, 'signup_request_digest' => $bindToKey ? $intent->digest() : null, 'signup_cluster_id' => $bindToKey ? $intent->clusterId : null, 'signup_template_id' => $bindToKey ? $intent->templateId : null, 'resource_ref' => $snapshot->resourceRef, 'incarnation' => $snapshot->incarnation, 'database_name' => $snapshot->databaseName, 'route_revision' => '1', 'recovery_generation' => $verifiedGeneration ?? (string) Str::uuid7()]);
             $this->connection->table('tenant_pg_clusters')->where('id', $intent->clusterId)->increment('database_count');
 
-            return [$this->journal->register($intent, $key, $snapshot, $templateDb, $admission), $snapshot];
+            return [$this->journal->register($intent, $key, $snapshot, $templateDb, $admission, $verifiedGeneration), $snapshot];
         });
         [$receipt, $snapshot] = $pair;
         if ($receipt->status === OperationStatus::Accepted) {

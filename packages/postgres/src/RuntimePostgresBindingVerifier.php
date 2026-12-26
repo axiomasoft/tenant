@@ -18,9 +18,12 @@ use Tenant\Exceptions\Verification\BindingMismatch;
 use Tenant\Postgres\Data\Binding\PhysicalAccess;
 use Tenant\Postgres\Data\Binding\SignedRouteDescriptor;
 use Tenant\Postgres\Data\Binding\SignedRoutePolicy;
+use Tenant\Postgres\Exceptions\Provisioning\TemplateIntegrityException;
 use Tenant\Postgres\Internal\Binding\PostgresBindingChecks;
+use Tenant\Postgres\Internal\Binding\SignedRouteVerifier;
 use Tenant\Postgres\Internal\Database\PostgresRoute;
 use Throwable;
+use WeakMap;
 
 use function array_key_exists;
 use function hash_equals;
@@ -53,24 +56,27 @@ final readonly class RuntimePostgresBindingVerifier implements RuntimeConnection
     {
         try {
             ['route' => $route, 'signedRoute' => $signedRoute] = $this->validateInput($input);
-            $pdo = $this->connector !== null
-                ? ($this->connector)($route)
-                : (new PostgresConnector)->connect($route);
+            $ownsConnection = $this->connector === null;
+            $pdo = $ownsConnection
+                ? (new PostgresConnector)->connect($route)
+                : ($this->connector)($route);
 
             try {
                 if ($pdo->getAttribute(PDO::ATTR_PERSISTENT) !== false) {
                     throw new RuntimeException('Persistent PDO connections are forbidden.');
                 }
                 SchemaSearchPath::default()->apply($pdo);
-                PostgresBindingChecks::assertCurrentDatabase($pdo, $signedRoute->database);
                 PostgresBindingChecks::verifyPdo(
                     $pdo,
                     $input->expected->resourceRef,
                     $input->expected->incarnation,
                     $signedRoute->recoveryGeneration,
+                    expectedDatabase: $signedRoute->database,
                 );
             } finally {
-                SchemaSearchPath::resetQuietly($pdo);
+                if (! $ownsConnection) {
+                    SchemaSearchPath::resetQuietly($pdo);
+                }
                 $pdo = null;
             }
 
@@ -96,13 +102,13 @@ final readonly class RuntimePostgresBindingVerifier implements RuntimeConnection
                 throw new RuntimeException('Persistent PDO connections are forbidden.');
             }
 
-            PostgresBindingChecks::assertPgTempNotFirst($connection);
-            PostgresBindingChecks::assertCurrentDatabase($connection, $signedRoute->database);
             PostgresBindingChecks::verifyPdo(
                 $connection,
                 $input->expected->resourceRef,
                 $input->expected->incarnation,
                 $signedRoute->recoveryGeneration,
+                expectedDatabase: $signedRoute->database,
+                checkSearchPath: true,
             );
 
             return new VerifiedBinding($input->expected, 'tenant-postgres', $signedRoute->recoveryGeneration);
@@ -124,7 +130,12 @@ final readonly class RuntimePostgresBindingVerifier implements RuntimeConnection
         }
 
         $now = $this->clock !== null ? ($this->clock)() : time();
-        $signedRoute->assertTrusted($this->trustedKeys, $now, $this->policy);
+        SignedRouteVerifier::assertTrustedWithRawKey(
+            $signedRoute,
+            $this->decodedKey($signedRoute->keyId),
+            $now,
+            $this->policy,
+        );
 
         $rawRoute = $input->access->route;
         if (! PostgresRoute::isDirect($rawRoute) || array_key_exists('server_options', $rawRoute)) {
@@ -166,6 +177,40 @@ final readonly class RuntimePostgresBindingVerifier implements RuntimeConnection
             'route' => PostgresRoute::enforceNonPersistent([...$rawRoute, 'port' => $signedRoute->port]),
             'signedRoute' => $signedRoute,
         ];
+    }
+
+    private function decodedKey(string $keyId): string
+    {
+        $cache = self::keyCache();
+        $keys = $cache[$this] ?? [];
+        if (isset($keys[$keyId])) {
+            return $keys[$keyId];
+        }
+
+        $encodedKey = $this->trustedKeys[$keyId] ?? null;
+        if (! is_string($encodedKey) || $encodedKey === '') {
+            throw new TemplateIntegrityException('The signed route descriptor key is not trusted.');
+        }
+
+        $decoded = SignedRouteVerifier::decodePublicKey($encodedKey);
+        $keys[$keyId] = $decoded;
+        $cache[$this] = $keys;
+
+        return $decoded;
+    }
+
+    /** @return WeakMap<self, array<string, string>> */
+    private static function keyCache(): WeakMap
+    {
+        /** @var WeakMap<self, array<string, string>>|null $cache */
+        static $cache = null;
+        if ($cache === null) {
+            /** @var WeakMap<self, array<string, string>> $map */
+            $map = new WeakMap;
+            $cache = $map;
+        }
+
+        return $cache;
     }
 
     private function wrapFailure(Throwable $failure): BindingMismatch

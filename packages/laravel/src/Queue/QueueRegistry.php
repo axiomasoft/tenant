@@ -180,6 +180,7 @@ final readonly class QueueRegistry
                 throw new InvalidArgumentException('Invalid queue extension version');
             }
             $refs = self::normalizeStrings($extension['refs'] ?? null, 'extension refs');
+            sort($refs, SORT_STRING);
             $snapshots[$type] = ['version' => $version, 'refs' => $refs];
         }
 
@@ -269,10 +270,14 @@ final readonly class QueueRegistry
             }
             $keys = array_keys($ref->refs);
             $expected = $registered['refs'];
-            sort($keys);
-            sort($expected);
             if ($keys !== $expected) {
-                throw new TenantFailure('unsupported_extension');
+                if (count($keys) !== count($expected)) {
+                    throw new TenantFailure('unsupported_extension');
+                }
+                sort($keys, SORT_STRING);
+                if ($keys !== $expected) {
+                    throw new TenantFailure('unsupported_extension');
+                }
             }
             $refs[] = $ref;
         }

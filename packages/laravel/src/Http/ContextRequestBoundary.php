@@ -34,6 +34,8 @@ final readonly class ContextRequestBoundary
 {
     private Purpose $purpose;
 
+    private ProcessBoundary $process;
+
     /** @var list<Closure(): void> */
     private array $flushCallbacks;
 
@@ -49,6 +51,7 @@ final readonly class ContextRequestBoundary
         array $flushCallbacks = [],
     ) {
         $this->purpose = $purpose ?? new Purpose('tenant:http');
+        $this->process = new ProcessBoundary($this->runtime);
         $this->flushCallbacks = self::normalizeFlushCallbacks($flushCallbacks);
     }
 
@@ -65,7 +68,7 @@ final readonly class ContextRequestBoundary
 
     private function dispatch(Request $request, Kernel $kernel, bool $send): Response
     {
-        new ProcessBoundary($this->runtime)->check();
+        $this->process->check();
         $baseline = $this->runtime->current();
         $baselineGeneration = $this->currentGeneration();
         $entered = false;
@@ -107,7 +110,7 @@ final readonly class ContextRequestBoundary
             try {
                 $this->dropResidentState();
             } finally {
-                new ProcessBoundary($this->runtime)->check();
+                $this->process->check();
                 $this->assertContext($baseline, $entered ? null : $baselineGeneration);
             }
         }
@@ -127,7 +130,7 @@ final readonly class ContextRequestBoundary
     {
         if (! $this->runtime->current()->equals($expected)
             || ($generation !== null && $this->runtime instanceof RuntimeGeneration && $this->runtime->generation() !== $generation)) {
-            new ProcessBoundary($this->runtime)->stop();
+            $this->process->stop();
         }
     }
 
@@ -136,17 +139,17 @@ final readonly class ContextRequestBoundary
         $failure = null;
 
         try {
-            if ($this->app->bound('session')) {
+            if ($this->isResolved('session')) {
                 foreach (FrameworkConfig::stores(FrameworkConfig::service($this->app, 'session', SessionManager::class)) as $store) {
                     $store->flush();
                     $store->setId(null);
                     $store->setExists(false);
                 }
             }
-            if ($this->app->bound('auth')) {
+            if ($this->isResolved('auth')) {
                 FrameworkConfig::service($this->app, 'auth', AuthManager::class)->forgetGuards();
             }
-            if ($this->app->resolved('cookie')) {
+            if ($this->isResolved('cookie')) {
                 FrameworkConfig::service($this->app, 'cookie', CookieJar::class)->flushQueuedCookies();
             }
             if ($this->app instanceof ConcreteContainer) {
@@ -167,6 +170,15 @@ final readonly class ContextRequestBoundary
         if ($failure !== null) {
             throw $failure;
         }
+    }
+
+    private function isResolved(string $abstract): bool
+    {
+        if ($this->app instanceof ConcreteContainer) {
+            return $this->app->resolved($abstract);
+        }
+
+        return $this->app->bound($abstract);
     }
 
     /**

@@ -88,6 +88,13 @@ final class SafeTenantRuntime implements RuntimeGeneration, TenantRuntime
 
     private readonly FrameRestorer $restorer;
 
+    /** @var Closure(int): void */
+    private readonly Closure $lease;
+
+    private ?GenerationGuard $cachedGuard = null;
+
+    private int $cachedGuardGeneration = -1;
+
     /** @param list<ObservationSink> $observers */
     public function __construct(
         private readonly ContextResolver $resolver,
@@ -111,6 +118,15 @@ final class SafeTenantRuntime implements RuntimeGeneration, TenantRuntime
         $this->published = ContextState::missing();
         $this->usedParticipants = new WeakMap;
         $this->lane = Fiber::getCurrent();
+        $this->lease = function (int $delta): void {
+            if ($delta !== 1 && $delta !== -1) {
+                throw new InvalidArgumentException('Lease delta must be 1 or -1');
+            }
+            if ($this->leases + $delta < 0) {
+                throw new LogicException('Lease count underflow');
+            }
+            $this->leases += $delta;
+        };
     }
 
     private function check(): void
@@ -152,21 +168,18 @@ final class SafeTenantRuntime implements RuntimeGeneration, TenantRuntime
             throw new ContextDenied;
         }
         $generation = $this->generation;
+        if ($this->cachedGuard !== null && $this->cachedGuardGeneration === $generation) {
+            return $this->cachedGuard;
+        }
 
-        return new GenerationGuard(function () use ($generation): void {
+        $this->cachedGuardGeneration = $generation;
+
+        return $this->cachedGuard = new GenerationGuard(function () use ($generation): void {
             $this->check();
             if ($generation !== $this->generation) {
                 throw new StaleHandle;
             }
-        }, function (int $delta): void {
-            if ($delta !== 1 && $delta !== -1) {
-                throw new InvalidArgumentException('Lease delta must be 1 or -1');
-            }
-            if ($this->leases + $delta < 0) {
-                throw new LogicException('Lease count underflow');
-            }
-            $this->leases += $delta;
-        });
+        }, $this->lease);
     }
 
     public function enter(Selection $selection, Purpose $purpose): FrameToken
@@ -328,6 +341,7 @@ final class SafeTenantRuntime implements RuntimeGeneration, TenantRuntime
     {
         $this->fatal = $fatal;
         $this->generation++;
+        $this->cachedGuard = null;
         $emit = function () use ($events, $frame, $fatal): void {
             foreach ($events as $event) {
                 $this->observations->emit($event, $frame, null, $fatal);
@@ -345,5 +359,6 @@ final class SafeTenantRuntime implements RuntimeGeneration, TenantRuntime
     {
         $this->published = $state;
         $this->generation++;
+        $this->cachedGuard = null;
     }
 }

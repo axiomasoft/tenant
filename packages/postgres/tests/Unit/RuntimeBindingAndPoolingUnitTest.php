@@ -201,16 +201,6 @@ it('executes zero central queries in RuntimePostgresBindingVerifier and rejects 
     $sqlitePdo->exec('CREATE TABLE tenant_binding (protocol text, owner_id text, resource_ref text, incarnation text, recovery_generation text)');
     $sqlitePdo->exec("INSERT INTO tenant_binding VALUES ('tenant.binding/1', 'tenant-postgres', 'pg:res-1', 'inc-1', 'gen-1')");
 
-    $makeBoolStmt = static fn (string $column, bool $value): PDOStatement => new class($column, $value) extends PDOStatement
-    {
-        public function __construct(private readonly string $column, private readonly bool $value) {}
-
-        public function fetch(int $mode = PDO::FETCH_DEFAULT, int $cursorOrientation = PDO::FETCH_ORI_NEXT, int $cursorOffset = 0): mixed
-        {
-            return [$this->column => $this->value];
-        }
-    };
-
     $makeMockPgPdo = (static fn (
         PDO $sqlitePdo,
         bool $privileged = false,
@@ -220,12 +210,14 @@ it('executes zero central queries in RuntimePostgresBindingVerifier and rejects 
         string $database = 'acc_demo',
         bool $ordinaryTable = true,
         bool $persistent = false,
-    ): PDO => new class($sqlitePdo, $privileged, $writable, $firstSchema, $searchPath, $database, $ordinaryTable, $persistent, $makeBoolStmt) extends PDO
+    ): PDO => new class($sqlitePdo, $privileged, $writable, $firstSchema, $searchPath, $database, $ordinaryTable, $persistent) extends PDO
     {
         /** @var list<string> */
         public array $executed = [];
 
-        /** @param Closure(string, bool): PDOStatement $makeBoolStmt */
+        /** @var list<string> */
+        public array $queries = [];
+
         public function __construct(
             private readonly PDO $inner,
             private readonly bool $privileged,
@@ -235,7 +227,6 @@ it('executes zero central queries in RuntimePostgresBindingVerifier and rejects 
             private readonly string $database,
             private readonly bool $ordinaryTable,
             private readonly bool $persistent,
-            private readonly Closure $makeBoolStmt,
         ) {
             parent::__construct('sqlite::memory:');
         }
@@ -258,36 +249,31 @@ it('executes zero central queries in RuntimePostgresBindingVerifier and rejects 
 
         public function query(string $query, ?int $fetchMode = null, mixed ...$fetchModeArgs): PDOStatement|false
         {
-            if (str_contains($query, 'pg_catalog.current_schemas')) {
-                return new class($this->firstSchema, $this->searchPath) extends PDOStatement
+            $this->queries[] = $query;
+
+            if (str_contains($query, 'AS markers') && str_contains($query, 'AS valid_relation')) {
+                $stmt = $this->inner->query('SELECT protocol, owner_id, resource_ref, incarnation, recovery_generation FROM tenant_binding LIMIT 2');
+                $markers = $stmt !== false ? $stmt->fetchAll(PDO::FETCH_ASSOC) : [];
+                $row = [
+                    'db_name' => $this->database,
+                    'first_schema' => $this->firstSchema,
+                    'search_path' => $this->searchPath,
+                    'privileged' => $this->privileged,
+                    'writable' => $this->writable,
+                    'valid_relation' => $this->ordinaryTable,
+                    'markers' => json_encode($markers, JSON_THROW_ON_ERROR),
+                ];
+
+                return new class($row) extends PDOStatement
                 {
-                    public function __construct(private readonly string $firstSchema, private readonly string $searchPath) {}
+                    /** @param array<string, mixed> $row */
+                    public function __construct(private readonly array $row) {}
 
                     public function fetch(int $mode = PDO::FETCH_DEFAULT, int $cursorOrientation = PDO::FETCH_ORI_NEXT, int $cursorOffset = 0): mixed
                     {
-                        return ['first_schema' => $this->firstSchema, 'search_path' => $this->searchPath];
+                        return $this->row;
                     }
                 };
-            }
-            if (str_contains($query, 'pg_catalog.current_database() AS db_name')) {
-                return new class($this->database) extends PDOStatement
-                {
-                    public function __construct(private readonly string $database) {}
-
-                    public function fetch(int $mode = PDO::FETCH_DEFAULT, int $cursorOrientation = PDO::FETCH_ORI_NEXT, int $cursorOffset = 0): mixed
-                    {
-                        return ['db_name' => $this->database];
-                    }
-                };
-            }
-            if (str_contains($query, 'AS privileged')) {
-                return ($this->makeBoolStmt)('privileged', $this->privileged);
-            }
-            if (str_contains($query, 'AS writable')) {
-                return ($this->makeBoolStmt)('writable', $this->writable);
-            }
-            if (str_contains($query, 'AS ordinary_table')) {
-                return ($this->makeBoolStmt)('ordinary_table', $this->ordinaryTable);
             }
 
             $mapped = str_replace(['FROM ONLY public.tenant_binding', 'public.tenant_binding'], ['FROM tenant_binding', 'tenant_binding'], $query);
@@ -343,16 +329,18 @@ it('executes zero central queries in RuntimePostgresBindingVerifier and rejects 
         ->and($verified->recoveryGeneration)->toBe('gen-1')
         ->and($seenRoute['port'] ?? null)->toBe(6432)
         ->and($seenRoute['options'][PDO::ATTR_PERSISTENT] ?? null)->toBeFalse()
-        ->and($rewrittenPdo->executed)->toBe(['SET search_path TO "public", "pg_temp"', 'RESET search_path']);
+        ->and($rewrittenPdo->executed)->toBe(['SET search_path TO "public", "pg_temp"', 'RESET search_path'])
+        ->and($rewrittenPdo->queries)->toHaveCount(1);
 
-    // Direct admitted-connection verification runs against the provided PDO without clobbering search_path.
+    // Direct admitted-connection verification runs against the provided PDO in 1 SQL query without clobbering search_path.
     $admittedPdo = $makeMockPgPdo($sqlitePdo);
     $admittedVerified = $verifier->verifyConnection(new BindingVerificationInput(
         new BindingExpectation('pg:res-1', 'inc-1', 'rev-1'),
         $access,
     ), $admittedPdo);
     expect($admittedVerified->ownerId)->toBe('tenant-postgres')
-        ->and($admittedPdo->executed)->toBe([]);
+        ->and($admittedPdo->executed)->toBe([])
+        ->and($admittedPdo->queries)->toHaveCount(1);
 
     // Reject privileged/writable roles, pg_temp first, and persistent PDO on runtime verification.
     foreach ([
@@ -434,31 +422,33 @@ it('checks physical drop blockers and publishes anchorless compensation when abs
 
         public function selectOne($query, $bindings = [], $useReadPdo = true)
         {
+            if (str_contains($query, 'pg_try_advisory_lock')) {
+                $this->fenceHeld = true;
+
+                return (object) ['pid' => 4242, 'locked' => true];
+            }
             if (str_contains($query, 'FROM pg_locks')) {
-                return (object) ['held' => $this->fenceHeld];
+                return (object) ['pid' => 4242, 'held' => $this->fenceHeld];
             }
             if (str_contains($query, 'pg_backend_pid()')) {
                 return (object) ['pid' => 4242];
             }
-            if (str_contains($query, 'pg_try_advisory_lock')) {
-                $this->fenceHeld = true;
-
-                return (object) ['locked' => true];
-            }
             if (str_contains($query, 'FROM pg_catalog.pg_database')) {
-                return $this->physicalState === 'absent' ? null : (object) ['oid' => '16401', 'datistemplate' => false];
+                if ($this->physicalState === 'absent') {
+                    return null;
+                }
+
+                return (object) [
+                    'oid' => '16401',
+                    'datistemplate' => false,
+                    'current_db' => 'central_db',
+                    'has_prepared_xacts' => $this->physicalState === 'pg_prepared_xacts',
+                    'has_replication_slots' => $this->physicalState === 'pg_replication_slots',
+                    'has_subscriptions' => $this->physicalState === 'pg_subscription',
+                ];
             }
             if (str_contains($query, 'current_database()')) {
                 return (object) ['name' => 'central_db'];
-            }
-            if (str_contains($query, 'pg_catalog.pg_prepared_xacts')) {
-                return $this->physicalState === 'pg_prepared_xacts' ? (object) ['present' => 1] : null;
-            }
-            if (str_contains($query, 'pg_catalog.pg_replication_slots')) {
-                return $this->physicalState === 'pg_replication_slots' ? (object) ['present' => 1] : null;
-            }
-            if (str_contains($query, 'pg_catalog.pg_subscription')) {
-                return $this->physicalState === 'pg_subscription' ? (object) ['present' => 1] : null;
             }
 
             return parent::selectOne($query, $bindings, $useReadPdo);
@@ -706,19 +696,27 @@ it('resolves management port independently (5432 default vs 6432 runtime) in Pos
 
         public function query(string $query, ?int $fetchMode = null, mixed ...$fetchModeArgs): PDOStatement|false
         {
-            if (str_contains($query, 'AS privileged') || str_contains($query, 'AS writable') || str_contains($query, 'AS ordinary_table')) {
-                $col = str_contains($query, 'AS privileged')
-                    ? 'privileged'
-                    : (str_contains($query, 'AS writable') ? 'writable' : 'ordinary_table');
-                $val = $col === 'ordinary_table';
+            if (str_contains($query, 'AS markers') && str_contains($query, 'AS valid_relation')) {
+                $stmt = $this->inner->query('SELECT protocol, owner_id, resource_ref, incarnation, recovery_generation FROM tenant_binding LIMIT 2');
+                $markers = $stmt !== false ? $stmt->fetchAll(PDO::FETCH_ASSOC) : [];
+                $row = [
+                    'db_name' => 'acc_cluster2',
+                    'first_schema' => 'public',
+                    'search_path' => '"public", "pg_temp"',
+                    'privileged' => false,
+                    'writable' => false,
+                    'valid_relation' => true,
+                    'markers' => json_encode($markers, JSON_THROW_ON_ERROR),
+                ];
 
-                return new class($col, $val) extends PDOStatement
+                return new class($row) extends PDOStatement
                 {
-                    public function __construct(private readonly string $col, private readonly bool $val) {}
+                    /** @param array<string, mixed> $row */
+                    public function __construct(private readonly array $row) {}
 
                     public function fetch(int $mode = PDO::FETCH_DEFAULT, int $cursorOrientation = PDO::FETCH_ORI_NEXT, int $cursorOffset = 0): mixed
                     {
-                        return [$this->col => $this->val];
+                        return $this->row;
                     }
                 };
             }
@@ -854,23 +852,24 @@ it('fences the target DDL session in TemplateClonePostgreSQLManager when using a
 
             public function selectOne($query, $bindings = [], $useReadPdo = true)
             {
+                $pid = $this->getConfig('host') === 'cell01' ? 101 : 202;
                 if (str_contains($query, 'pid <> pg_backend_pid()')) {
                     return (object) ['held' => $this->otherTargetActive];
-                }
-                if (str_contains($query, 'FROM pg_locks')) {
-                    $key = (string) ($bindings[0] ?? '');
-
-                    return (object) ['held' => ($this->locks[$key] ?? false) && ! $this->loseLockAfterAcquire];
-                }
-                if (str_contains($query, 'pg_backend_pid()')) {
-                    return (object) ['pid' => $this->getConfig('host') === 'cell01' ? 101 : 202];
                 }
                 if (str_contains($query, 'pg_try_advisory_lock')) {
                     $key = (string) ($bindings[0] ?? '');
                     $this->locks[$key] = true;
                     $this->trace[] = $this->getConfig('host').':try_lock:'.$key;
 
-                    return (object) ['locked' => true];
+                    return (object) ['pid' => $pid, 'locked' => true];
+                }
+                if (str_contains($query, 'FROM pg_locks')) {
+                    $key = (string) ($bindings[0] ?? '');
+
+                    return (object) ['pid' => $pid, 'held' => ($this->locks[$key] ?? false) && ! $this->loseLockAfterAcquire];
+                }
+                if (str_contains($query, 'pg_backend_pid()')) {
+                    return (object) ['pid' => $pid];
                 }
                 if (str_contains($query, 'FROM pg_database')) {
                     return null;
@@ -881,7 +880,7 @@ it('fences the target DDL session in TemplateClonePostgreSQLManager when using a
 
             public function select($query, $bindings = [], $useReadPdo = true, array $fetchUsing = [])
             {
-                if (str_contains($query, 'pg_advisory_xact_lock(')) {
+                if (str_contains($query, 'pg_advisory_xact_lock(') || str_contains($query, 'pg_advisory_xact_lock_shared(')) {
                     return [(object) ['pg_advisory_xact_lock' => '']];
                 }
                 if (str_contains($query, 'pg_advisory_lock(')) {

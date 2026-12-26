@@ -16,8 +16,10 @@ use Tenant\Contracts\Runtime\FrameState;
 use Tenant\Contracts\Runtime\PhaseContext;
 use Tenant\Contracts\Runtime\RestoreContext;
 use Tenant\Enums\ContextKind;
+use Tenant\Laravel\Contracts\Facilities\ResourceScope;
 use Tenant\Laravel\Data\ResourceDescriptor;
 use Tenant\Laravel\Internal\Configuration\FrameworkConfig;
+use Tenant\Laravel\Internal\Runtime\ActiveScopeResolver;
 
 /** @internal Live-store handler swap; no singleton originals. */
 #[Internal]
@@ -27,30 +29,43 @@ final readonly class SessionFacility implements Facility
 
     public function prepare(PhaseContext $context, FrameState $state): void
     {
+        ActiveScopeResolver::clear($this->app);
         $state->put('config', $this->config->get('session'));
         $name = $this->config->get('session.store');
         $state->put('cache', is_string($name) ? $this->config->get('cache.stores.'.$name) : null);
         $handlers = [];
-        foreach (FrameworkConfig::stores($this->sessions) as $key => $store) {
-            $handlers[$key] = $store->getHandler();
-        }
-        $state->put('handlers', $handlers);
         $attributes = [];
         foreach (FrameworkConfig::stores($this->sessions) as $key => $store) {
+            $handlers[$key] = $store->getHandler();
             $attributes[$key] = [$store->all(), $store->getId()];
         }
+        $state->put('handlers', $handlers);
         $state->put('attributes', $attributes);
         $previous = $this->generation->scope();
         $scope = null;
+        $facet = null;
         $candidate = $context->candidate()->context;
         if ($context->candidate()->kind === ContextKind::Active && $candidate !== null) {
             $facet = ResourceScopeAccess::fromPhase($context);
             // A workspace changes authorization, not the physical session namespace.
             // Identity/profile/binding and trusted routing roots must all remain exact.
-            $scope = hash('sha256', serialize([$candidate->mode, $candidate->identity, $candidate->profile,
-                $candidate->binding, $facet instanceof ResourceDescriptor ? $facet->route : null, $facet->prefix, $facet->sessionRoot,
-                $this->config->get('session.driver'), $this->config->get('session.store')]));
+            $scope = hash('sha256', json_encode([
+                $candidate->mode->value,
+                $candidate->identity->namespace,
+                $candidate->identity->id,
+                $candidate->profile->id,
+                $candidate->profile->version,
+                $candidate->binding->resourceRef,
+                $candidate->binding->incarnation,
+                $candidate->binding->routeRevision,
+                $facet instanceof ResourceDescriptor ? $facet->route : null,
+                $facet->prefix,
+                $facet->sessionRoot,
+                $this->config->get('session.driver'),
+                $name,
+            ], JSON_THROW_ON_ERROR));
         }
+        $state->put('facet', $facet);
         $state->put('previousScope', $previous);
         $state->put('scope', $scope);
         $state->put('shared', $scope !== null && $scope === $previous);
@@ -63,11 +78,14 @@ final readonly class SessionFacility implements Facility
         $scope = $state->get('scope');
         $this->generation->select(is_string($scope) ? $scope : null);
         if ($context->candidate()->kind === ContextKind::Active) {
-            $facet = ResourceScopeAccess::fromPhase($context);
-            if ($this->config->get('session.driver') === 'file') {
+            $stashed = $state->get('facet');
+            $facet = $stashed instanceof ResourceScope ? $stashed : ResourceScopeAccess::fromPhase($context);
+            ActiveScopeResolver::stage($this->app, $context->candidate(), $facet);
+            $driver = $this->config->get('session.driver');
+            if ($driver === 'file') {
                 SessionDirectoryGuard::ensurePrivateDirectory($facet->sessionRoot);
                 $this->config->set('session.files', $facet->sessionRoot);
-            } elseif ($this->config->get('session.driver') === 'redis') {
+            } elseif ($driver === 'redis') {
                 $name = $this->config->text('session.store');
                 $this->config->set('cache.stores.'.$name.'.prefix', $facet->prefix.'session:');
                 $this->config->set('session.prefix', $facet->prefix.'session:');
@@ -126,6 +144,7 @@ final readonly class SessionFacility implements Facility
 
     public function restore(RestoreContext $context, FrameState $state): void
     {
+        ActiveScopeResolver::clear($this->app);
         if ($state->get('captured') !== true) {
             return;
         }

@@ -237,14 +237,6 @@ final class Compiler
             }
         }
 
-        foreach ($active as $a => $one) {
-            foreach ($active as $b => $two) {
-                if ($one->stage === ParticipantStage::Resource && $two->stage === ParticipantStage::Product) {
-                    self::addEdge($edges, $active, $a, $b);
-                }
-            }
-        }
-
         return $edges;
     }
 
@@ -255,29 +247,124 @@ final class Compiler
      */
     private static function topologicalSort(array $active, array $edges): array
     {
-        $indegree = array_fill_keys(array_keys($active), 0);
+        $indegree = [];
+        $resourceCount = 0;
+        foreach ($active as $id => $declaration) {
+            $indegree[$id] = 0;
+            if ($declaration->stage === ParticipantStage::Resource) {
+                $resourceCount++;
+            }
+        }
         foreach ($edges as $out) {
             foreach ($out as $target => $_) {
                 $indegree[$target]++;
             }
         }
 
+        $readyResource = [];
+        $readyProduct = [];
+        foreach ($active as $id => $declaration) {
+            if ($indegree[$id] !== 0) {
+                continue;
+            }
+            if ($declaration->stage === ParticipantStage::Resource) {
+                self::heapPush($readyResource, $id);
+            } else {
+                self::heapPush($readyProduct, $id);
+            }
+        }
+
         $order = [];
-        while (count($order) < count($active)) {
-            $ready = array_keys(array_filter($indegree, static fn (int $count): bool => $count === 0));
-            sort($ready, SORT_STRING);
-            if ($ready === []) {
+        for ($i = 0; $i < $resourceCount; $i++) {
+            if ($readyResource === []) {
                 throw new TenantFailure('dependency_cycle');
             }
-            $id = $ready[0];
+            $id = self::heapPop($readyResource);
             $order[] = $id;
-            unset($indegree[$id]);
             foreach ($edges[$id] as $target => $_) {
                 $indegree[$target]--;
+                if ($indegree[$target] === 0) {
+                    if ($active[$target]->stage === ParticipantStage::Resource) {
+                        self::heapPush($readyResource, $target);
+                    } else {
+                        self::heapPush($readyProduct, $target);
+                    }
+                }
+            }
+        }
+
+        $productCount = count($active) - $resourceCount;
+        for ($i = 0; $i < $productCount; $i++) {
+            if ($readyProduct === []) {
+                throw new TenantFailure('dependency_cycle');
+            }
+            $id = self::heapPop($readyProduct);
+            $order[] = $id;
+            foreach ($edges[$id] as $target => $_) {
+                $indegree[$target]--;
+                if ($indegree[$target] === 0) {
+                    self::heapPush($readyProduct, $target);
+                }
             }
         }
 
         return $order;
+    }
+
+    /**
+     * @param  array<int, string>  $heap
+     *
+     * @param-out array<int, string> $heap
+     */
+    private static function heapPush(array &$heap, string $value): void
+    {
+        $index = count($heap);
+        $heap[$index] = $value;
+        while ($index > 0) {
+            $parent = intdiv($index - 1, 2);
+            if (strcmp($heap[$parent], $value) <= 0) {
+                break;
+            }
+            $heap[$index] = $heap[$parent];
+            $heap[$parent] = $value;
+            $index = $parent;
+        }
+    }
+
+    /**
+     * @param  non-empty-array<int, string>  $heap
+     *
+     * @param-out array<int, string> $heap
+     */
+    private static function heapPop(array &$heap): string
+    {
+        $min = $heap[0];
+        $last = array_pop($heap);
+        $count = count($heap);
+        if ($count === 0) {
+            return $min;
+        }
+        $heap[0] = $last;
+        $index = 0;
+        while (true) {
+            $left = ($index * 2) + 1;
+            if ($left >= $count) {
+                break;
+            }
+            $smallest = $left;
+            $right = $left + 1;
+            if ($right < $count && strcmp($heap[$right], $heap[$left]) < 0) {
+                $smallest = $right;
+            }
+            if (strcmp($last, $heap[$smallest]) <= 0) {
+                break;
+            }
+            $heap[$index] = $heap[$smallest];
+            $heap[$smallest] = $last;
+            $index = $smallest;
+        }
+
+        return $min;
     }
 
     /**

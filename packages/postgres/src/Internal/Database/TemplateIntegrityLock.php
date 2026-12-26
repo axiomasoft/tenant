@@ -26,6 +26,19 @@ final class TemplateIntegrityLock
         }
     }
 
+    public function shared(Connection $connection, string $templateId): void
+    {
+        $key = self::catalogKey($templateId);
+        $alreadyHeld = PhysicalFence::isAdvisoryLockHeld($connection, $key);
+        $connection->select(
+            query: 'SELECT pg_advisory_xact_lock_shared(hashtextextended(?, 0))',
+            bindings: [$key],
+        );
+        if (! $alreadyHeld) {
+            self::assertTargetIdle($connection, self::targetKey($templateId));
+        }
+    }
+
     public static function catalogKey(string $templateId): string
     {
         return 'tenant-template-integrity:'.$templateId;

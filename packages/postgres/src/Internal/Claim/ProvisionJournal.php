@@ -49,8 +49,14 @@ final readonly class ProvisionJournal
         $this->accountIntegrity = $accountIntegrity ?? ($integrity instanceof TemplateIntegrityVerifier ? $integrity : null);
     }
 
-    public function register(ProvisionIntent $intent, OperationKey $key, ResourceSnapshot $snapshot, string $templateDatabase, Admission $admission): OperationReceipt
-    {
+    public function register(
+        ProvisionIntent $intent,
+        OperationKey $key,
+        ResourceSnapshot $snapshot,
+        string $templateDatabase,
+        Admission $admission,
+        ?string $verifiedGeneration = null,
+    ): OperationReceipt {
         $admission->assertAllowed('provision', $intent->hostIntentRef);
         if ($snapshot->clusterId !== $intent->clusterId || $snapshot->templateVersion !== $intent->templateVersion) {
             throw new ClaimConflict('Snapshot differs from intent.');
@@ -63,11 +69,11 @@ final readonly class ProvisionJournal
         $keyHash = $key->storageKey();
         $digest = $intent->digest();
 
-        return $this->connection->transaction(function () use ($intent, $key, $snapshot, $templateDatabase, $keyHash, $digest): OperationReceipt {
+        return $this->connection->transaction(function () use ($intent, $key, $snapshot, $templateDatabase, $keyHash, $digest, $verifiedGeneration): OperationReceipt {
             OperationKeys::lock($this->connection, $key, false);
-            if ($this->anchor !== null) {
-                AnchorHistory::assertCurrent($this->connection, $this->anchor);
-            }
+            $generation = $this->anchor !== null
+                ? ($verifiedGeneration ?? AnchorHistory::assertCurrent($this->connection, $this->anchor))
+                : null;
             $r = $this->connection->table('tenant_pg_provision_attempts')->where('key_hash', $keyHash)->lockForUpdate()->first();
             if ($r !== null) {
                 if (DbRow::str($r, 'key_namespace') !== $key->namespace
@@ -84,7 +90,7 @@ final readonly class ProvisionJournal
             }
             $r = ['id' => (string) Str::uuid7(), 'key_hash' => $keyHash, 'key_namespace' => $key->namespace, 'operation_key' => $key->key, 'intent_digest' => $digest, 'host_intent_ref' => $intent->hostIntentRef, 'resource_ref' => $snapshot->resourceRef, 'incarnation' => $snapshot->incarnation, 'cluster_id' => $intent->clusterId, 'template_id' => $intent->templateId, 'template_version' => $intent->templateVersion, 'manifest_hash' => $intent->manifestHash, 'template_database' => $templateDatabase, 'database_name' => $snapshot->databaseName, 'status' => OperationStatus::Accepted->value, 'attempt_generation' => 0, 'receipt_version' => 1, 'observed_effect' => ObservedEffect::None->value, 'cancel_requested' => false];
             if ($this->anchor !== null) {
-                AnchorHistory::remember($this->connection, $this->anchor, 'tenant_pg_provision_attempts', $r);
+                AnchorHistory::remember($this->connection, $this->anchor, 'tenant_pg_provision_attempts', $r, $generation);
             }
             $this->connection->table('tenant_pg_provision_attempts')->insert($r);
 

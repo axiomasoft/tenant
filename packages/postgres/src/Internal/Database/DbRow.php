@@ -8,6 +8,7 @@ use Illuminate\Database\Connection;
 use LogicException;
 use Packman\Attributes\Internal;
 use RuntimeException;
+use stdClass;
 use Tenant\Postgres\Enums\OperationStatus;
 
 /**
@@ -25,6 +26,10 @@ final class DbRow
 
     public static function raw(object $row, string $field): mixed
     {
+        if ($row instanceof stdClass) {
+            return property_exists($row, $field) ? $row->{$field} : null;
+        }
+
         return get_object_vars($row)[$field] ?? null;
     }
 
@@ -36,7 +41,7 @@ final class DbRow
 
     public static function str(object $row, string $field): string
     {
-        $value = get_object_vars($row)[$field] ?? null;
+        $value = self::raw($row, $field);
         if (! is_string($value)) {
             throw new LogicException("Database field [{$field}] must be a string.");
         }
@@ -46,7 +51,7 @@ final class DbRow
 
     public static function optStr(object $row, string $field): ?string
     {
-        $value = get_object_vars($row)[$field] ?? null;
+        $value = self::raw($row, $field);
         if ($value === null) {
             return null;
         }
@@ -60,7 +65,7 @@ final class DbRow
     public static function int(object $row, string $field): int
     {
         try {
-            return DatabaseValue::integer(get_object_vars($row)[$field] ?? null);
+            return DatabaseValue::integer(self::raw($row, $field));
         } catch (RuntimeException $exception) {
             throw new LogicException("Database field [{$field}] must be an integer.", 0, $exception);
         }
@@ -68,7 +73,7 @@ final class DbRow
 
     public static function bool(object $row, string $field): bool
     {
-        $value = get_object_vars($row)[$field] ?? null;
+        $value = self::raw($row, $field);
         if (is_bool($value)) {
             return $value;
         }

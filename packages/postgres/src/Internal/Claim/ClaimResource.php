@@ -155,19 +155,19 @@ final readonly class ClaimResource implements ProvisioningClaim
 
     private function lockAndVerifyTemplate(Connection $connection, QualifiedTemplate $qualifiedTemplate): void
     {
-        (new TemplateIntegrityLock)->acquire($connection, $qualifiedTemplate->templateId);
+        (new TemplateIntegrityLock)->shared($connection, $qualifiedTemplate->templateId);
         $cluster = $connection->table('tenant_pg_clusters')
             ->where('id', $qualifiedTemplate->clusterId)
             ->where('status', 'active')
             ->where('template_version', $qualifiedTemplate->templateVersion)
-            ->lock('FOR UPDATE')
+            ->sharedLock()
             ->first(['id']);
 
         $template = $connection->table('tenant_pg_templates')
             ->where('id', $qualifiedTemplate->templateId)
             ->where('version', $qualifiedTemplate->templateVersion)
             ->where('status', 'ready')
-            ->lock('FOR UPDATE')
+            ->sharedLock()
             ->first(['id']);
 
         if ($cluster === null || $template === null) {

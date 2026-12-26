@@ -11,6 +11,7 @@ use Packman\Config\Contracts\OptionsFactory;
 use Packman\Config\Laravel\ConfigurationValidator;
 use Tenant\Laravel\Enums\RuntimeProfile;
 use Tenant\Laravel\Internal\Configuration\SearchPathParser;
+use WeakMap;
 
 /**
  * Immutable compiled configuration snapshot for `axiomasoft/tenant-laravel`.
@@ -125,7 +126,7 @@ final readonly class TenantOptions implements OptionsFactory
             $validator->failIfAny();
         }
 
-        return new self(
+        $options = new self(
             centralConnection: $centralConnection,
             cacheStores: $cacheStores,
             centralCacheStores: $centralCacheStores,
@@ -136,6 +137,11 @@ final readonly class TenantOptions implements OptionsFactory
             databaseSearchPath: $databaseSearchPath,
             queueControlStore: $queueControlStore,
         );
+        if ($databaseSearchPath !== null) {
+            self::searchPathCache()[$options] = $databaseSearchPath;
+        }
+
+        return $options;
     }
 
     /** @return non-empty-list<string> */
@@ -145,7 +151,23 @@ final readonly class TenantOptions implements OptionsFactory
             return ['public', 'pg_temp'];
         }
 
-        return SearchPathParser::parse($this->databaseSearchPath);
+        $cache = self::searchPathCache();
+
+        return $cache[$this] ??= SearchPathParser::parse($this->databaseSearchPath);
+    }
+
+    /** @return WeakMap<self, non-empty-list<string>> */
+    private static function searchPathCache(): WeakMap
+    {
+        /** @var WeakMap<self, non-empty-list<string>>|null $cache */
+        static $cache = null;
+        if ($cache === null) {
+            /** @var WeakMap<self, non-empty-list<string>> $map */
+            $map = new WeakMap;
+            $cache = $map;
+        }
+
+        return $cache;
     }
 
     /**

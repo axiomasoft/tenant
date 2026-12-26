@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tenant\Laravel\Internal\Queue;
 
 use Closure;
+use Illuminate\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Contracts\Foundation\Application;
@@ -54,10 +55,50 @@ final class ControlQueueManager extends QueueManager
      */
     public function getPausedQueues($connection, $queues): array
     {
-        return array_values(array_filter(
-            $queues,
-            fn (mixed $q): bool => is_string($q) && $this->isPaused($connection, $q),
-        ));
+        $names = [];
+        foreach ($queues as $queue) {
+            if (is_string($queue)) {
+                $names[] = $queue;
+            }
+        }
+        if ($names === []) {
+            return [];
+        }
+
+        $connectionName = $this->name($connection);
+        if ((bool) $this->control->get('illuminate:queues:paused')) {
+            return $names;
+        }
+
+        $keys = [];
+        $seen = [];
+        foreach ($names as $queue) {
+            $key = "illuminate:queue:paused:{$connectionName}:{$queue}";
+            if (! isset($seen[$key])) {
+                $seen[$key] = true;
+                $keys[] = $key;
+            }
+        }
+
+        $values = [];
+        $raw = $this->control instanceof CacheRepository
+            ? $this->control->many($keys)
+            : $this->control->getMultiple($keys);
+        foreach ($raw as $key => $value) {
+            if (is_string($key)) {
+                $values[$key] = $value;
+            }
+        }
+
+        $paused = [];
+        foreach ($names as $queue) {
+            $key = "illuminate:queue:paused:{$connectionName}:{$queue}";
+            if ((bool) ($values[$key] ?? false)) {
+                $paused[] = $queue;
+            }
+        }
+
+        return $paused;
     }
 
     /**

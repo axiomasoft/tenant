@@ -9,10 +9,12 @@ use OutOfBoundsException;
 use Packman\Attributes\Internal;
 use Tenant\Contracts\Context\FacetAccess;
 use Tenant\Contracts\Runtime\PhaseContext;
+use Tenant\Contracts\Runtime\RestoreContext;
 use Tenant\Data\Composition\CapabilityId;
 use Tenant\Data\Context\ContextState;
 use Tenant\Data\Context\ProfileRef;
 use Tenant\Data\Context\ResolvedIsolation;
+use Tenant\Exceptions\Context\ContextUnavailable;
 use Tenant\Exceptions\Context\ScopeRequired;
 use Tenant\Exceptions\Context\UnsupportedProfile;
 use Tenant\Exceptions\TenantFailure;
@@ -27,6 +29,24 @@ final class ResourceScopeAccess
     public static function fromPhase(PhaseContext $context): ResourceScope
     {
         return self::resolve($context->candidate(), $context->require(...));
+    }
+
+    public static function tryFromPhase(PhaseContext $context): ?ResourceScope
+    {
+        try {
+            return self::resolve($context->candidate(), $context->require(...));
+        } catch (OutOfBoundsException|ScopeRequired|UnsupportedProfile|TenantFailure) {
+            return null;
+        }
+    }
+
+    public static function tryFromRestore(RestoreContext $context): ?ResourceScope
+    {
+        try {
+            return self::resolve($context->previous(), $context->require(...));
+        } catch (ContextUnavailable|OutOfBoundsException|ScopeRequired|UnsupportedProfile|TenantFailure) {
+            return null;
+        }
     }
 
     public static function fromResolved(ResolvedIsolation $resolved): ResourceScope
@@ -46,7 +66,7 @@ final class ResourceScopeAccess
 
         if ($known === null) {
             try {
-                $scope = $require(new CapabilityId('tenant:resource'));
+                $scope = $require(self::capabilityId('tenant:resource'));
             } catch (OutOfBoundsException $failure) {
                 throw new UnsupportedProfile([$failure]);
             }
@@ -58,12 +78,20 @@ final class ResourceScopeAccess
             return $scope;
         }
 
-        $scope = $require(new CapabilityId($known));
+        $scope = $require(self::capabilityId($known));
         if (! $scope instanceof ResourceScope || ($profile === RuntimeProfile::PgDatabase->value && ! $scope instanceof ResourceDescriptor)) {
             throw new TenantFailure('unsupported_capability');
         }
         ResourceScopeValidation::assertValid($scope->prefix, $scope->durableRoot, $scope->ephemeralRoot, $scope->sessionRoot);
 
         return $scope;
+    }
+
+    private static function capabilityId(string $id): CapabilityId
+    {
+        /** @var array<string, CapabilityId> $cache */
+        static $cache = [];
+
+        return $cache[$id] ??= new CapabilityId($id);
     }
 }

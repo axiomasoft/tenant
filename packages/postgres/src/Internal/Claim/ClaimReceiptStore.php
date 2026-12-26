@@ -46,9 +46,9 @@ final readonly class ClaimReceiptStore
 
         return $this->connection->transaction(function () use ($intent, $key, $admission, $digest, $storageKey): OperationReceipt {
             OperationKeys::lock($this->connection, $key, false);
-            if ($this->anchor !== null) {
-                AnchorHistory::assertCurrent($this->connection, $this->anchor);
-            }
+            $verifiedGeneration = $this->anchor !== null
+                ? AnchorHistory::assertCurrent($this->connection, $this->anchor)
+                : null;
             $existing = $this->connection->table('tenant_pg_operations')->where('key_hash', $storageKey)->lockForUpdate()->first();
             if ($existing !== null) {
                 if (! hash_equals(DbRow::str($existing, 'intent_digest'), $digest)
@@ -58,7 +58,7 @@ final readonly class ClaimReceiptStore
                 }
                 $admission->assertAllowed('provision', DbRow::str($existing, 'host_intent_ref'));
 
-                return $this->verified($existing);
+                return $this->verified($existing, verifyAnchor: false);
             }
             // Inspect the original physical operation before touching any general pool row.
             // A retry must reveal its receipt even if another pending resource is available.
@@ -137,7 +137,7 @@ final readonly class ClaimReceiptStore
                 throw new ResourceQuarantined('Resource activation raced with concurrent state change.');
             }
             if ($this->anchor !== null) {
-                AnchorHistory::remember($this->connection, $this->anchor, 'tenant_pg_operations', $row);
+                AnchorHistory::remember($this->connection, $this->anchor, 'tenant_pg_operations', $row, $verifiedGeneration);
             }
             $this->connection->table('tenant_pg_operations')->insert($row);
 
@@ -161,9 +161,9 @@ final readonly class ClaimReceiptStore
         return $this->verified($row);
     }
 
-    private function verified(object $row): OperationReceipt
+    private function verified(object $row, bool $verifyAnchor = true): OperationReceipt
     {
-        if ($this->anchor !== null) {
+        if ($verifyAnchor && $this->anchor !== null) {
             AnchorHistory::assertCurrent($this->connection, $this->anchor);
         }
         $resource = $this->connection->table('tenant_pg_resources')->where('id', DbRow::str($row, 'resource_id'))->first();

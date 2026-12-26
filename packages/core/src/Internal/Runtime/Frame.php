@@ -21,7 +21,7 @@ final class Frame
 
     public readonly FrameToken $token;
 
-    public readonly string $correlation;
+    private ?string $correlation = null;
 
     public function __construct(
         public readonly Selection $selection,
@@ -30,6 +30,10 @@ final class Frame
         public readonly ContextState $previous,
     ) {
         $this->token = new FrameToken;
-        $this->correlation = bin2hex(random_bytes(16));
+    }
+
+    public function correlation(): string
+    {
+        return $this->correlation ??= bin2hex(random_bytes(16));
     }
 }

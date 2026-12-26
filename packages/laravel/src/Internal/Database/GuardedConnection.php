@@ -25,10 +25,14 @@ final class GuardedConnection extends PostgresConnection
     /** @var WeakMap<object, array{object, int}>|null */
     private static ?WeakMap $trustedHandles = null;
 
+    private static ?bool $cursorSupportsFetchUsing = null;
+
     /** @var (Closure(): void)|null */
     private ?Closure $transactionRelease = null;
 
     private bool $disconnecting = false;
+
+    private bool $inRun = false;
 
     /** @param array<string, mixed> $config */
     public function __construct(
@@ -74,14 +78,38 @@ final class GuardedConnection extends PostgresConnection
     protected function run($query, $bindings, Closure $callback)
     {
         $this->guard->check();
+        $previous = $this->inRun;
+        $this->inRun = $this->beforeExecutingCallbacks === [];
+        try {
+            return parent::run($query, $bindings, $callback);
+        } finally {
+            $this->inRun = $previous;
+        }
+    }
 
-        return parent::run($query, $bindings, $callback);
+    /**
+     * @param  string  $query
+     * @param  array<mixed>  $bindings
+     * @param  float|null  $time
+     */
+    #[Override]
+    public function logQuery($query, $bindings, $time = null): void
+    {
+        $previous = $this->inRun;
+        $this->inRun = false;
+        try {
+            parent::logQuery($query, $bindings, $time);
+        } finally {
+            $this->inRun = $previous;
+        }
     }
 
     #[Override]
     public function getPdo()
     {
-        $this->guard->check();
+        if (! $this->inRun) {
+            $this->guard->check();
+        }
 
         return parent::getPdo();
     }
@@ -89,7 +117,9 @@ final class GuardedConnection extends PostgresConnection
     #[Override]
     public function getReadPdo()
     {
-        $this->guard->check();
+        if (! $this->inRun) {
+            $this->guard->check();
+        }
 
         return parent::getReadPdo();
     }
@@ -187,7 +217,9 @@ final class GuardedConnection extends PostgresConnection
     #[Override]
     public function reconnectIfMissingConnection(): void
     {
-        $this->guard->check();
+        if (! $this->inRun) {
+            $this->guard->check();
+        }
 
         parent::reconnectIfMissingConnection();
     }
@@ -353,7 +385,7 @@ final class GuardedConnection extends PostgresConnection
     public function cursor($query, $bindings = [], $useReadPdo = true, array $fetchUsing = [])
     {
         $this->guard->check();
-        if ($fetchUsing !== [] && count(new ReflectionMethod(Connection::class, 'cursor')->getParameters()) < 4) {
+        if ($fetchUsing !== [] && ! (self::$cursorSupportsFetchUsing ??= count(new ReflectionMethod(Connection::class, 'cursor')->getParameters()) >= 4)) {
             throw new TenantFailure('unsupported_capability');
         }
         $release = $this->guard->acquire();

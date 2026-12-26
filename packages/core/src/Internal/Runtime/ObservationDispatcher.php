@@ -42,9 +42,12 @@ final readonly class ObservationDispatcher
 
     public function emit(ObservationKind $kind, ?Frame $frame, ?ContextState $subject, ?Throwable $failure = null): void
     {
+        if ($this->observers === []) {
+            return;
+        }
         $reason = $failure === null ? null : self::sanitizeReason($failure);
         $causes = self::extractCauses($failure);
-        $correlation = $frame->correlation ?? self::fallbackCorrelation();
+        $correlation = $frame?->correlation() ?? self::fallbackCorrelation();
         $observation = new RuntimeObservation(1, $kind, $correlation, $subject, $reason, $causes);
         foreach ($this->observers as $id => $observer) {
             try {

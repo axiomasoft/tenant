@@ -8,7 +8,6 @@ use InvalidArgumentException;
 use Packman\Attributes\Api;
 use Tenant\Data\Verification\BindingExpectation;
 use Tenant\Enums\IsolationMode;
-use Tenant\Internal\Validation\ArraySnapshot;
 use Tenant\Internal\Validation\Validate;
 
 #[Api(since: '1.0')]
@@ -23,7 +22,6 @@ final readonly class IsolationContext
         if ($mode === IsolationMode::Central) {
             throw new InvalidArgumentException('Invalid context');
         }
-        Validate::extensions($extensions);
-        $this->extensions = ArraySnapshot::copy($extensions);
+        $this->extensions = Validate::extensions($extensions);
     }
 }

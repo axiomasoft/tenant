@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tenant\Laravel\Internal\Facilities;
 
 use Illuminate\Cache\CacheManager;
+use Illuminate\Contracts\Container\Container;
 use LogicException;
 use Packman\Attributes\Internal;
 use RuntimeException;
@@ -14,16 +15,25 @@ use Tenant\Contracts\Runtime\PhaseContext;
 use Tenant\Contracts\Runtime\RestoreContext;
 use Tenant\Enums\ContextKind;
 use Tenant\Laravel\Internal\Configuration\FrameworkConfig;
+use Tenant\Laravel\Internal\Runtime\ActiveScopeResolver;
 
 /** @internal Whole-store snapshots/forget-driver, separated for every frame. */
 #[Internal]
 final readonly class CacheFacility implements Facility
 {
     /** @param list<string> $stores */
-    public function __construct(private CacheManager $cache, private FrameworkConfig $config, private array $stores) {}
+    public function __construct(
+        private CacheManager $cache,
+        private FrameworkConfig $config,
+        private array $stores,
+        private ?Container $app = null,
+    ) {}
 
     public function prepare(PhaseContext $context, FrameState $state): void
     {
+        if ($this->app !== null) {
+            ActiveScopeResolver::clear($this->app);
+        }
         $original = [];
         foreach ($this->stores as $name) {
             $original[$name] = $this->config->map('cache.stores.'.$name);
@@ -34,6 +44,9 @@ final readonly class CacheFacility implements Facility
     public function activate(PhaseContext $context, FrameState $state): void
     {
         $facet = $context->candidate()->kind === ContextKind::Active ? ResourceScopeAccess::fromPhase($context) : null;
+        if ($this->app !== null && $facet !== null) {
+            ActiveScopeResolver::stage($this->app, $context->candidate(), $facet);
+        }
         foreach ($this->stores($state) as $name => $store) {
             $prefix = $store['tenant_base_prefix'] ?? '';
             if (! is_string($prefix)) {
@@ -49,6 +62,9 @@ final readonly class CacheFacility implements Facility
 
     public function restore(RestoreContext $context, FrameState $state): void
     {
+        if ($this->app !== null) {
+            ActiveScopeResolver::clear($this->app);
+        }
         foreach ($this->stores($state) as $name => $store) {
             $this->config->set('cache.stores.'.$name, $store);
             $this->cache->forgetDriver($name);

@@ -22,7 +22,7 @@ use WeakMap;
 #[Internal]
 final class QueueContextBoundary
 {
-    /** @var WeakMap<Job, array{token: FrameToken, attempt: int, data: ScalarPayload|null}> */
+    /** @var WeakMap<Job, array{token: FrameToken, attempt: int, data: ScalarPayload|null, selection: Selection, admitted: bool}> */
     private WeakMap $frames;
 
     /** @var WeakMap<Job, bool> Transport validated; framework failure callbacks are safe. */
@@ -64,10 +64,12 @@ final class QueueContextBoundary
             }
         }
         $token = $this->runtime->enter($selection, $purpose);
-        $this->frames[$job] = ['token' => $token, 'attempt' => $job->attempts(), 'data' => $data];
+        $attempt = $job->attempts();
+        $this->frames[$job] = ['token' => $token, 'attempt' => $attempt, 'data' => $data, 'selection' => $selection, 'admitted' => false];
         // Fresh owning handler admission AFTER verified activation, BEFORE hydration/effect.
         if ($data !== null) {
             $this->admit($data);
+            $this->frames[$job] = ['token' => $token, 'attempt' => $attempt, 'data' => $data, 'selection' => $selection, 'admitted' => true];
         }
     }
 
@@ -86,11 +88,18 @@ final class QueueContextBoundary
 
     public function handle(Job $job): void
     {
-        $data = $this->frames[$job]['data'] ?? throw new TenantFailure('denied');
+        $frame = $this->frames[$job] ?? null;
+        if ($frame === null || $frame['data'] === null) {
+            throw new TenantFailure('denied');
+        }
+        $data = $frame['data'];
+        $admitted = $frame['admitted'];
         // run detects leaked streams/tokens even when the handler throws and emits
         // callback_failed without closing the outer framework callback scope.
-        $this->runtime->run($this->registry->selection($this->codec->decode($data->wire), $data->handler), $data->purpose, function () use ($data, $job): void {
-            $this->admit($data);
+        $this->runtime->run($frame['selection'], $data->purpose, function () use ($data, $job, $admitted): void {
+            if (! $admitted) {
+                $this->admit($data);
+            }
             $this->registry->handle($data->handler, $data->data, $job);
         });
     }

@@ -82,7 +82,7 @@ final readonly class RecoveryOperator
         $this->target($plan->intent);
         $names = $this->catalogDatabaseNames();
 
-        return $this->fenced($names, 0, function () use ($plan): string {
+        return $this->fenced($names, function () use ($plan): string {
             // An advisory fence alone is insufficient: exclude known live delayed backends.
             foreach (['tenant_pg_lifecycle_operations', 'tenant_pg_provision_attempts'] as $table) {
                 if ($this->catalog->table($table)->whereIn('status', [OperationStatus::Accepted->value, OperationStatus::Running->value, OperationStatus::Unknown->value])->exists()) {
@@ -203,7 +203,7 @@ final readonly class RecoveryOperator
         }
         AnchorHistory::assertComplete($this->catalog, $anchor);
         $names = $this->catalogDatabaseNames();
-        $this->fenced($names, 0, function () use ($generation): void {
+        $this->fenced($names, function () use ($generation): void {
             if ($this->catalog->table('tenant_pg_lifecycle_operations')->whereIn('status', [OperationStatus::Accepted->value, OperationStatus::Running->value, OperationStatus::Unknown->value])->exists() || $this->catalog->table('tenant_pg_provision_attempts')->whereIn('status', [OperationStatus::Accepted->value, OperationStatus::Running->value, OperationStatus::Unknown->value])->exists()) {
                 throw new ResourceQuarantined('Restored operations need reconciliation.');
             }
@@ -282,12 +282,13 @@ final readonly class RecoveryOperator
      * @param  Closure(): T  $work
      * @return T
      */
-    private function fenced(array $names, int $offset, Closure $work): mixed
+    private function fenced(array $names, Closure $work): mixed
     {
-        if ($offset === count($names)) {
-            return $work();
-        }
+        $keys = array_map(
+            static fn (string $name): string => 'tenant:physical:'.$name,
+            array_values(array_unique($names)),
+        );
 
-        return new PhysicalFence($this->catalog)->run($names[$offset], fn (): mixed => $this->fenced($names, $offset + 1, $work));
+        return new PhysicalFence($this->catalog)->runKeys($keys, $work);
     }
 }
