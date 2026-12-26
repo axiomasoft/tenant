@@ -10,7 +10,6 @@ use LogicException;
 use Packman\Attributes\Api;
 use Tenant\Composition\CompiledComposition;
 use Tenant\Contracts\Context\ContextResolver;
-use Tenant\Contracts\Context\ExtensionDecoder;
 use Tenant\Contracts\Runtime\DiagnosticSink;
 use Tenant\Contracts\Runtime\Facility;
 use Tenant\Contracts\Runtime\ObservationSink;
@@ -34,12 +33,13 @@ use Tenant\Exceptions\Runtime\OpenResource;
 use Tenant\Exceptions\Runtime\RuntimePoisoned;
 use Tenant\Exceptions\Runtime\StaleHandle;
 use Tenant\Exceptions\TenantFailure;
+use Tenant\Internal\Composition\ServiceSlots;
+use Tenant\Internal\Runtime\ActivationPhaseContext;
 use Tenant\Internal\Runtime\Frame;
 use Tenant\Internal\Runtime\FrameRestorer;
 use Tenant\Internal\Runtime\ObservationDispatcher;
 use Tenant\Internal\Runtime\ParticipantFrameState;
 use Tenant\Internal\Runtime\SelectionResolver;
-use Tenant\Internal\Runtime\TransitionContext;
 use Throwable;
 use WeakMap;
 
@@ -92,21 +92,22 @@ final class SafeTenantRuntime implements TenantRuntime
         array $observers = [],
         ?DiagnosticSink $diagnostics = null,
     ) {
-        $this->selections = new SelectionResolver($resolver, $composition);
-        $this->observations = new ObservationDispatcher($observers, $diagnostics);
-        $this->restorer = new FrameRestorer($this->selections, $composition);
-        $this->published = ContextState::missing();
-        $this->usedParticipants = new WeakMap;
-        $this->lane = Fiber::getCurrent();
         if ($composition->version !== 1) {
             throw new TenantFailure('incompatible_spi');
         }
-        if (isset($composition->services['tenant:runtime/default'])) {
+        if (isset($composition->services[ServiceSlots::RUNTIME_DEFAULT])) {
             throw new TenantFailure('exclusive_slot_conflict');
         }
-        if (isset($composition->services['tenant:resolver/default']) && $composition->services['tenant:resolver/default'] !== $resolver) {
+        if (isset($composition->services[ServiceSlots::RESOLVER_DEFAULT]) && $composition->services[ServiceSlots::RESOLVER_DEFAULT] !== $resolver) {
             throw new TenantFailure('replacement_incompatible');
         }
+
+        $this->selections = new SelectionResolver($this->resolver, $composition);
+        $this->observations = new ObservationDispatcher($observers, $diagnostics);
+        $this->restorer = new FrameRestorer($this->selections);
+        $this->published = ContextState::missing();
+        $this->usedParticipants = new WeakMap;
+        $this->lane = Fiber::getCurrent();
     }
 
     private function check(): void
@@ -157,57 +158,53 @@ final class SafeTenantRuntime implements TenantRuntime
         if ($this->leases !== 0) {
             throw new OpenResource;
         }
-        $this->transition = true;
-        $frame = null;
-        $phase = null;
-        try {
-            $resolved = $this->selections->resolve($selection, $purpose);
-            $frame = new Frame($selection, $purpose, $resolved, $this->published);
-            $phase = new TransitionContext($resolved->context, $resolved->facets);
-            $bindingVerified = false;
-            foreach ($this->composition->participants as $declaration) {
-                if ($declaration->stage === ParticipantStage::Product && ! $bindingVerified) {
-                    $this->selections->verifyBinding($selection, $resolved);
-                    $bindingVerified = true;
-                }
-                $facility = $declaration->factory->create();
-                if (isset($this->usedParticipants[$facility])) {
-                    throw new TenantFailure('replacement_incompatible');
-                }
-                $this->usedParticipants[$facility] = true;
-                $state = new ParticipantFrameState;
-                // Protocol invariant: include the failing participant, even if prepare throws.
-                $frame->started[] = [$facility, $state];
-                $facility->prepare($phase, $state);
-                $facility->activate($phase, $state);
-            }
-            if (! $bindingVerified) {
-                $this->selections->verifyBinding($selection, $resolved);
-            }
-            foreach ($selection->extensions as $extension) {
-                $decoder = $this->composition->services['tenant:extension/'.$extension->type.'/'.$extension->version] ?? null;
-                if ($decoder instanceof ExtensionDecoder) {
-                    $decoder->validate($extension, $phase, $purpose);
-                }
-            }
-            $phase->close();
-            $this->frames[] = $frame;
-            $this->publish($resolved->context);
-            $this->observations->emit(ObservationKind::Entered, $frame, $resolved->context);
 
-            return $frame->token;
-        } catch (Throwable $failure) {
-            // Candidate capabilities must not survive into compensation or observations.
-            $phase?->close();
-            $this->observations->emit(ObservationKind::ActivationFailed, $frame, null, $failure);
-            if ($frame !== null && $frame->started !== []) {
-                $this->cleanup($frame, $failure, false);
+        return $this->inTransition(function () use ($selection, $purpose): FrameToken {
+            $frame = null;
+            $phase = null;
+            try {
+                $resolved = $this->selections->resolve($selection, $purpose);
+                $frame = new Frame($selection, $purpose, $resolved, $this->published);
+                $phase = new ActivationPhaseContext($resolved->context, $resolved->facets);
+                $bindingVerified = false;
+                foreach ($this->composition->participants as $declaration) {
+                    if ($declaration->stage === ParticipantStage::Product && ! $bindingVerified) {
+                        $this->selections->verifyBinding($selection, $resolved);
+                        $bindingVerified = true;
+                    }
+                    $facility = $declaration->factory->create();
+                    if (isset($this->usedParticipants[$facility])) {
+                        throw new TenantFailure('replacement_incompatible');
+                    }
+                    $this->usedParticipants[$facility] = true;
+                    $state = new ParticipantFrameState;
+                    // Protocol invariant: include the failing participant, even if prepare throws.
+                    $frame->started[] = [$facility, $state];
+                    $facility->prepare($phase, $state);
+                    $facility->activate($phase, $state);
+                }
+                if (! $bindingVerified) {
+                    $this->selections->verifyBinding($selection, $resolved);
+                }
+                $this->selections->validateExtensions($selection, $phase, $purpose);
+                $phase->close();
+                $this->frames[] = $frame;
+                $this->publish($resolved->context);
+                $this->observations->emit(ObservationKind::Entered, $frame, $resolved->context);
+
+                return $frame->token;
+            } catch (Throwable $failure) {
+                // Candidate capabilities must not survive into compensation or observations.
+                $phase?->close();
+                $this->observations->emit(ObservationKind::ActivationFailed, $frame, null, $failure);
+                if ($frame !== null && $frame->started !== []) {
+                    $this->cleanup($frame, $failure, false);
+                }
+                throw $failure instanceof TenantFailure ? $failure : new ContextSwitchFailed([$failure]);
+            } finally {
+                $phase?->close();
             }
-            throw $failure instanceof TenantFailure ? $failure : new ContextSwitchFailed([$failure]);
-        } finally {
-            $phase?->close();
-            $this->transition = false;
-        }
+        });
     }
 
     public function restore(FrameToken $token): void
@@ -220,12 +217,10 @@ final class SafeTenantRuntime implements TenantRuntime
         if ($this->leases !== 0) {
             throw new OpenResource;
         }
-        $this->transition = true;
-        try {
+
+        $this->inTransition(function () use ($frame): void {
             $this->cleanup($frame, null, true);
-        } finally {
-            $this->transition = false;
-        }
+        });
     }
 
     /** Fresh previous lookup never prevents the remaining reverse cleanup attempts. */
@@ -239,12 +234,11 @@ final class SafeTenantRuntime implements TenantRuntime
             if ($original !== null) {
                 array_unshift($failures, $original);
             }
-            $fatal = new ContextRestoreFailed($failures);
-            $this->fatal = $fatal;
-            $this->generation++;
-            $this->observations->emit(ObservationKind::RestoreFailed, $frame, null, $fatal);
-            $this->observations->emit(ObservationKind::Poisoned, $frame, null, $fatal);
-            throw $fatal;
+            $this->poison(
+                new ContextRestoreFailed($failures),
+                $frame,
+                [ObservationKind::RestoreFailed, ObservationKind::Poisoned],
+            );
         }
         if ($pop) {
             array_pop($this->frames);
@@ -264,12 +258,9 @@ final class SafeTenantRuntime implements TenantRuntime
             $result = $callback($this->current());
         } catch (Throwable $failure) {
             $original = $failure;
-            $this->transition = true;
-            try {
+            $this->inTransition(function () use ($frame, $failure): void {
                 $this->observations->emit(ObservationKind::CallbackFailed, $frame, $frame->resolved->context, $failure);
-            } finally {
-                $this->transition = false;
-            }
+            });
         } finally {
             if ($this->fatal !== null) {
                 if ($original !== null && $original !== $this->fatal) {
@@ -282,29 +273,51 @@ final class SafeTenantRuntime implements TenantRuntime
             }
             $top = $this->frames[count($this->frames) - 1] ?? null;
             if ($top?->token !== $token || $this->leases !== 0) {
-                $leak = new FrameLeak($original === null ? [] : [$original]);
-                $this->fatal = $leak;
-                $this->generation++;
-                $this->transition = true;
-                try {
-                    $this->observations->emit(ObservationKind::Poisoned, $frame, null, $this->fatal);
-                } finally {
-                    $this->transition = false;
-                }
-                throw $leak;
+                $this->poison(new FrameLeak($original === null ? [] : [$original]), $frame);
             }
-            $this->transition = true;
-            try {
+            $this->inTransition(function () use ($frame, $original): void {
                 $this->cleanup($frame, $original, true);
-            } finally {
-                $this->transition = false;
-            }
+            });
         }
         if ($original !== null) {
             throw $original;
         }
 
         return $result;
+    }
+
+    /**
+     * @template T
+     *
+     * @param  Closure(): T  $callback
+     * @return T
+     */
+    private function inTransition(Closure $callback): mixed
+    {
+        $this->transition = true;
+        try {
+            return $callback();
+        } finally {
+            $this->transition = false;
+        }
+    }
+
+    /** @param list<ObservationKind> $events */
+    private function poison(TenantFailure $fatal, Frame $frame, array $events = [ObservationKind::Poisoned]): never
+    {
+        $this->fatal = $fatal;
+        $this->generation++;
+        $emit = function () use ($events, $frame, $fatal): void {
+            foreach ($events as $event) {
+                $this->observations->emit($event, $frame, null, $fatal);
+            }
+        };
+        if ($this->transition) {
+            $emit();
+        } else {
+            $this->inTransition($emit);
+        }
+        throw $fatal;
     }
 
     private function publish(ContextState $state): void
