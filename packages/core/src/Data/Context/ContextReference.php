@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tenant\Data\Context;
 
 use InvalidArgumentException;
+use LogicException;
 use Packman\Attributes\Api;
 use Tenant\Data\Verification\BindingExpectation;
 use Tenant\Enums\IsolationMode;
@@ -69,6 +70,61 @@ final readonly class ContextReference
         $this->identity = $identity;
         $this->binding = $binding;
         $this->extensions = $extensions;
+    }
+
+    public static function central(ProfileRef $profile): self
+    {
+        return new self([
+            'schema' => 'tenant.context/1',
+            'mode' => IsolationMode::Central->value,
+            'profileId' => $profile->id,
+            'profileVersion' => $profile->version,
+            'extensions' => [],
+        ]);
+    }
+
+    public static function fromContext(IsolationContext $context): self
+    {
+        $extensions = [];
+        foreach ($context->extensions as $extension) {
+            $extensions[] = [
+                'type' => $extension->type,
+                'version' => $extension->version,
+                'required' => $extension->required,
+                'refs' => $extension->refs,
+            ];
+        }
+
+        return new self([
+            'schema' => 'tenant.context/1',
+            'mode' => $context->mode->value,
+            'namespace' => $context->identity->namespace,
+            'isolationId' => $context->identity->id,
+            'profileId' => $context->profile->id,
+            'profileVersion' => $context->profile->version,
+            'resourceRef' => $context->binding->resourceRef,
+            'incarnation' => $context->binding->incarnation,
+            'routeRevision' => $context->binding->routeRevision,
+            'extensions' => $extensions,
+        ]);
+    }
+
+    public function toSelection(): Selection
+    {
+        return match ($this->mode) {
+            IsolationMode::Central => Selection::central($this->profile),
+            IsolationMode::Single => Selection::single(
+                $this->identity ?? throw new LogicException('Single reference is missing identity'),
+                $this->extensions,
+                $this->binding,
+            ),
+            IsolationMode::Tenant => Selection::tenant(
+                $this->identity ?? throw new LogicException('Tenant reference is missing identity'),
+                $this->profile,
+                $this->extensions,
+                $this->binding,
+            ),
+        };
     }
 
     /**

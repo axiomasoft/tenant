@@ -45,6 +45,48 @@ final readonly class ParticipantDeclaration
         $this->after = ArraySnapshot::copy($after);
     }
 
+    /**
+     * @param  list<CapabilityId>  $provides
+     * @param  list<CapabilityId>  $requires
+     * @param  list<string>  $exclusiveSlots
+     * @param  list<string>  $before
+     * @param  list<string>  $after
+     */
+    public static function resource(
+        string $id,
+        ParticipantFactory $factory,
+        array $provides = [],
+        array $requires = [],
+        array $exclusiveSlots = [],
+        array $before = [],
+        array $after = [],
+        ?string $replaces = null,
+        int $spiVersion = 1,
+    ): self {
+        return new self($id, $spiVersion, ParticipantStage::Resource, $provides, $requires, $exclusiveSlots, $before, $after, $replaces, $factory);
+    }
+
+    /**
+     * @param  list<CapabilityId>  $provides
+     * @param  list<CapabilityId>  $requires
+     * @param  list<string>  $exclusiveSlots
+     * @param  list<string>  $before
+     * @param  list<string>  $after
+     */
+    public static function product(
+        string $id,
+        ParticipantFactory $factory,
+        array $provides = [],
+        array $requires = [],
+        array $exclusiveSlots = [],
+        array $before = [],
+        array $after = [],
+        ?string $replaces = null,
+        int $spiVersion = 1,
+    ): self {
+        return new self($id, $spiVersion, ParticipantStage::Product, $provides, $requires, $exclusiveSlots, $before, $after, $replaces, $factory);
+    }
+
     public function __serialize(): array
     {
         throw new LogicException('Declarations are process local');

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tenant\Runtime;
 
+use InvalidArgumentException;
 use Packman\Attributes\Api;
 use Packman\Context\Contracts\ContextResolverInterface;
 use Packman\Context\Data\ScopeRef;
@@ -19,7 +20,12 @@ final readonly class RuntimeScopeResolver implements ContextResolverInterface
     public function __construct(
         private TenantRuntime $runtime,
         private ?string $namespace = null,
-    ) {}
+        private string $centralScope = 'global',
+    ) {
+        if (! in_array($centralScope, ['global', 'system'], true)) {
+            throw new InvalidArgumentException('Central scope must be "global" or "system".');
+        }
+    }
 
     public function current(): ScopeRef
     {
@@ -30,7 +36,7 @@ final readonly class RuntimeScopeResolver implements ContextResolverInterface
     public function project(ContextState $state): ScopeRef
     {
         if ($state->kind === ContextKind::Central) {
-            return new ScopeRef('global');
+            return new ScopeRef($this->centralScope);
         }
 
         $identity = ($state->context ?? throw new ScopeUnavailableException)->identity;

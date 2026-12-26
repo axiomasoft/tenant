@@ -59,3 +59,17 @@ it('keeps the active identity for a single installation', function (): void {
         expect(new RuntimeScopeResolver($rig->runtime)->current()->id())->toBe('acct:A');
     });
 });
+
+it('supports configurable system central scope and rejects non-canonical central scopes', function (): void {
+    $rig = new RuntimeRig;
+    $system = new RuntimeScopeResolver($rig->runtime, centralScope: 'system');
+
+    $rig->tenant->run(Selection::central(new ProfileRef('php-scoped', 1)), RuntimeRig::purpose(), function () use ($system): void {
+        expect($system->current()->id())->toBe('system');
+    });
+
+    foreach (['', 'admin', 'GLOBAL', 'System', ' global ', 'system '] as $invalid) {
+        expect(fn (): RuntimeScopeResolver => new RuntimeScopeResolver($rig->runtime, centralScope: $invalid))
+            ->toThrow(InvalidArgumentException::class);
+    }
+});

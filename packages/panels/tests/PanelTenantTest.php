@@ -328,3 +328,22 @@ it('detects same-tenant frame leaks and transient context switches during panel 
 
     expect($host->rig->runtime->current()->kind)->toBe(ContextKind::Missing);
 })->with(['projection', 'admission'])->with(['same-tenant-leak', 'transient-switch']);
+
+it('admits central panels with system scope when RuntimeScopeResolver uses centralScope system', function (): void {
+    $host = $this->app->make(PanelHost::class);
+    $scopes = new RuntimeScopeResolver($host->rig->runtime, centralScope: 'system');
+    $this->app->instance(PanelScopeResolver::class, new RuntimePanelScopeResolver($scopes));
+    $bridge = $this->app->make(PanelTenant::class);
+
+    $scopeId = $bridge->run(
+        'control',
+        Selection::central(new ProfileRef('php-scoped', 1)),
+        new PanelUser,
+        RuntimeRig::purpose(),
+        static fn (ContextState $context, AdmissionResult $admission): string => $admission->tenant->id(),
+    );
+
+    expect($scopeId)->toBe('system')
+        ->and($host->seen[0][0])->toBe('system')
+        ->and($host->rig->runtime->current()->kind)->toBe(ContextKind::Missing);
+});
