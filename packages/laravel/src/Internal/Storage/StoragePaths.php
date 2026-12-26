@@ -14,19 +14,37 @@ use RuntimeException as StorageOperationFailed;
 #[Internal]
 final class StoragePaths
 {
+    private const int MAX_PATH_BYTES = 4096;
+
+    private const int MAX_DECODE_PASSES = 8;
+
     public static function normalize(mixed $path): string
     {
-        if (! is_string($path) || str_contains($path, "\0") || str_contains($path, '\\')) {
+        if (! is_string($path)
+            || strlen($path) > self::MAX_PATH_BYTES
+            || preg_match('/[\x00-\x1f\x7f]/', $path) === 1
+            || str_contains($path, '\\')) {
             throw new StorageOperationFailed('Storage path is invalid.');
         }
 
         $decoded = $path;
-        do {
-            $previous = $decoded;
-            $decoded = rawurldecode($decoded);
-        } while ($decoded !== $previous);
+        if (str_contains($decoded, '%')) {
+            $passes = 0;
+            do {
+                if (++$passes > self::MAX_DECODE_PASSES) {
+                    throw new StorageOperationFailed('Storage path encoding depth exceeded.');
+                }
+                $previous = $decoded;
+                $decoded = rawurldecode($decoded);
+            } while ($decoded !== $previous && str_contains($decoded, '%'));
+            if (rawurldecode($decoded) !== $decoded) {
+                throw new StorageOperationFailed('Storage path encoding depth exceeded.');
+            }
+        }
 
-        if (str_contains($decoded, "\0") || str_contains($decoded, '\\')) {
+        if (strlen($decoded) > self::MAX_PATH_BYTES
+            || preg_match('/[\x00-\x1f\x7f]/', $decoded) === 1
+            || str_contains($decoded, '\\')) {
             throw new StorageOperationFailed('Storage path is invalid.');
         }
 
@@ -35,7 +53,7 @@ final class StoragePaths
         }
 
         foreach (explode('/', $decoded) as $segment) {
-            if ($segment === '..') {
+            if ($segment === '.' || $segment === '..') {
                 throw new StorageOperationFailed('Storage path traversal is forbidden.');
             }
         }
@@ -57,6 +75,7 @@ final class StoragePaths
             }
 
             $candidate .= DIRECTORY_SEPARATOR.$segment;
+            clearstatcache(true, $candidate);
 
             if (is_link($candidate)) {
                 throw new StorageOperationFailed('Storage paths must not contain symbolic links.');
@@ -67,6 +86,7 @@ final class StoragePaths
     public static function assertRoot(string $root): void
     {
         for ($path = rtrim($root, DIRECTORY_SEPARATOR); $path !== '' && $path !== dirname($path); $path = dirname($path)) {
+            clearstatcache(true, $path);
             if (is_link($path)) {
                 throw new StorageOperationFailed('Storage roots must not contain symbolic links.');
             }

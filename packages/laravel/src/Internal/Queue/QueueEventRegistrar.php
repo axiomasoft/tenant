@@ -28,8 +28,11 @@ final readonly class QueueEventRegistrar
                     // Persist the original raw payload through normal failed-job listeners
                     // before deleting it, so quarantine remains observable and retryable.
                     $event->job->markAsFailed();
-                    $events->dispatch(new JobFailed($event->connectionName, $event->job, $error));
-                    $event->job->delete();
+                    try {
+                        $events->dispatch(new JobFailed($event->connectionName, $event->job, $error));
+                    } finally {
+                        $event->job->delete();
+                    }
                 }
                 // Valid transport keeps Laravel's release/backoff/max-attempt semantics.
 

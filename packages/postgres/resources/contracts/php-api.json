@@ -572,6 +572,16 @@
                     "return": null,
                     "doc": []
                 },
+                "__debugInfo": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [],
+                    "return": "array",
+                    "doc": []
+                },
                 "managementRouteFor": {
                     "visibility": "public",
                     "static": false,
@@ -669,6 +679,16 @@
                         }
                     ],
                     "return": null,
+                    "doc": []
+                },
+                "__debugInfo": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [],
+                    "return": "array",
                     "doc": []
                 },
                 "forCluster": {
@@ -787,6 +807,16 @@
                         }
                     ],
                     "return": null,
+                    "doc": []
+                },
+                "__debugInfo": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [],
+                    "return": "array",
                     "doc": []
                 },
                 "__serialize": {
@@ -2860,6 +2890,16 @@
                         }
                     ],
                     "return": null,
+                    "doc": []
+                },
+                "__debugInfo": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [],
+                    "return": "array",
                     "doc": []
                 },
                 "recover": {

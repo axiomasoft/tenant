@@ -6,13 +6,16 @@ namespace Tenant\Runtime;
 
 use Closure;
 use Fiber;
+use InvalidArgumentException;
 use LogicException;
+use Override;
 use Packman\Attributes\Api;
 use Tenant\Composition\CompiledComposition;
 use Tenant\Contracts\Context\ContextResolver;
 use Tenant\Contracts\Runtime\DiagnosticSink;
 use Tenant\Contracts\Runtime\Facility;
 use Tenant\Contracts\Runtime\ObservationSink;
+use Tenant\Contracts\Runtime\RuntimeGeneration;
 use Tenant\Contracts\Runtime\TenantRuntime;
 use Tenant\Data\Context\ContextState;
 use Tenant\Data\Context\Purpose;
@@ -45,7 +48,7 @@ use WeakMap;
 
 /** Default sequential executor using a started-participant journal, reverse cleanup, and poison boundary. */
 #[Api(since: '1.0')]
-final class SafeTenantRuntime implements TenantRuntime
+final class SafeTenantRuntime implements RuntimeGeneration, TenantRuntime
 {
     private function __clone() {}
 
@@ -130,6 +133,14 @@ final class SafeTenantRuntime implements TenantRuntime
         return $this->published;
     }
 
+    #[Override]
+    public function generation(): int
+    {
+        $this->check();
+
+        return $this->generation;
+    }
+
     /** @internal For guarded adapters; never exposes an unguarded resource. */
     public function guard(): GenerationGuard
     {
@@ -148,6 +159,12 @@ final class SafeTenantRuntime implements TenantRuntime
                 throw new StaleHandle;
             }
         }, function (int $delta): void {
+            if ($delta !== 1 && $delta !== -1) {
+                throw new InvalidArgumentException('Lease delta must be 1 or -1');
+            }
+            if ($this->leases + $delta < 0) {
+                throw new LogicException('Lease count underflow');
+            }
             $this->leases += $delta;
         });
     }
@@ -190,20 +207,24 @@ final class SafeTenantRuntime implements TenantRuntime
                 $phase->close();
                 $this->frames[] = $frame;
                 $this->publish($resolved->context);
-                $this->observations->emit(ObservationKind::Entered, $frame, $resolved->context);
-
-                return $frame->token;
             } catch (Throwable $failure) {
                 // Candidate capabilities must not survive into compensation or observations.
                 $phase?->close();
-                $this->observations->emit(ObservationKind::ActivationFailed, $frame, null, $failure);
-                if ($frame !== null && $frame->started !== []) {
-                    $this->cleanup($frame, $failure, false);
+                try {
+                    $this->observations->emit(ObservationKind::ActivationFailed, $frame, null, $failure);
+                } finally {
+                    if ($frame !== null && $frame->started !== []) {
+                        $this->cleanup($frame, $failure, false);
+                    }
                 }
                 throw $failure instanceof TenantFailure ? $failure : new ContextSwitchFailed([$failure]);
             } finally {
                 $phase?->close();
             }
+
+            $this->observations->emit(ObservationKind::Entered, $frame, $resolved->context);
+
+            return $frame->token;
         });
     }
 

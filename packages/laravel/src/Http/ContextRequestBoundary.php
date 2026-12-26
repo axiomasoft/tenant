@@ -6,8 +6,10 @@ namespace Tenant\Laravel\Http;
 
 use Closure;
 use Illuminate\Auth\AuthManager;
+use Illuminate\Container\Container as ConcreteContainer;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Http\Kernel;
+use Illuminate\Cookie\CookieJar;
 use Illuminate\Http\Request;
 use Illuminate\Session\SessionManager;
 use LogicException;
@@ -15,6 +17,7 @@ use Packman\Attributes\Api;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpFoundation\StreamedResponse;
+use Tenant\Contracts\Runtime\RuntimeGeneration;
 use Tenant\Contracts\Runtime\TenantRuntime;
 use Tenant\Data\Context\ContextState;
 use Tenant\Data\Context\Purpose;
@@ -45,18 +48,22 @@ final readonly class ContextRequestBoundary
     {
         new ProcessBoundary($this->runtime)->check();
         $baseline = $this->runtime->current();
+        $baselineGeneration = $this->currentGeneration();
+        $entered = false;
         $this->dropResidentState();
         try {
             // Selection must refuse unknown/untrusted hosts before session or tenant IO.
             $selection = ($this->select)($request);
-            $this->assertContext($baseline);
+            $this->assertContext($baseline, $baselineGeneration);
             $this->dropResidentState();
+            $entered = true;
             $result = $this->runtime->run($selection, new Purpose('tenant:http'), function () use ($request, $kernel, $send): Response {
                 $response = null;
                 $expected = $this->runtime->current();
+                $expectedGeneration = $this->currentGeneration();
                 try {
                     $response = $kernel->handle($request);
-                    $this->assertContext($expected);
+                    $this->assertContext($expected, $expectedGeneration);
                     if ($send) {
                         $response->send();
                     } elseif ($response instanceof StreamedResponse || $response instanceof BinaryFileResponse) {
@@ -69,7 +76,7 @@ final readonly class ContextRequestBoundary
                     try {
                         if ($response !== null) {
                             // Termination must never execute on a route's leaked foreign frame.
-                            $this->assertContext($expected);
+                            $this->assertContext($expected, $expectedGeneration);
                             $kernel->terminate($request, $response);
                         }
                     } finally {
@@ -82,7 +89,7 @@ final readonly class ContextRequestBoundary
                 $this->dropResidentState();
             } finally {
                 new ProcessBoundary($this->runtime)->check();
-                $this->assertContext($baseline);
+                $this->assertContext($baseline, $entered ? null : $baselineGeneration);
             }
         }
         if (! $result instanceof Response) {
@@ -92,9 +99,15 @@ final readonly class ContextRequestBoundary
         return $result;
     }
 
-    private function assertContext(ContextState $expected): void
+    private function currentGeneration(): ?int
     {
-        if (! $this->runtime->current()->equals($expected)) {
+        return $this->runtime instanceof RuntimeGeneration ? $this->runtime->generation() : null;
+    }
+
+    private function assertContext(ContextState $expected, ?int $generation = null): void
+    {
+        if (! $this->runtime->current()->equals($expected)
+            || ($generation !== null && $this->runtime instanceof RuntimeGeneration && $this->runtime->generation() !== $generation)) {
             new ProcessBoundary($this->runtime)->stop();
         }
     }
@@ -110,6 +123,12 @@ final readonly class ContextRequestBoundary
         }
         if ($this->app->bound('auth')) {
             FrameworkConfig::service($this->app, 'auth', AuthManager::class)->forgetGuards();
+        }
+        if ($this->app->resolved('cookie')) {
+            FrameworkConfig::service($this->app, 'cookie', CookieJar::class)->flushQueuedCookies();
+        }
+        if ($this->app instanceof ConcreteContainer) {
+            $this->app->forgetScopedInstances();
         }
     }
 }

@@ -27,7 +27,10 @@ final readonly class ResourceDescriptor implements ResourceScope
             || ! DatabaseRoutePolicy::hasNonPersistentPdoOptions($options['options'] ?? null)) {
             throw new InvalidArgumentException('facility_configuration');
         }
+        DatabaseRoutePolicy::assertNoForbiddenRouteKeys($route);
         DatabaseRoutePolicy::assertNoForbiddenOptionKeys($options);
+        DatabaseRoutePolicy::assertSafeConfigValues($route);
+        DatabaseRoutePolicy::assertSafeConfigValues($options);
         ResourceScopeValidation::assertValid($prefix, $durableRoot, $ephemeralRoot, $sessionRoot);
     }
 }

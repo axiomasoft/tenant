@@ -211,7 +211,16 @@ it('executes zero central queries in RuntimePostgresBindingVerifier and rejects 
         }
     };
 
-    $makeMockPgPdo = (static fn (PDO $sqlitePdo, bool $privileged = false, bool $writable = false, string $firstSchema = 'pg_catalog', bool $persistent = false): PDO => new class($sqlitePdo, $privileged, $writable, $firstSchema, $persistent, $makeBoolStmt) extends PDO
+    $makeMockPgPdo = (static fn (
+        PDO $sqlitePdo,
+        bool $privileged = false,
+        bool $writable = false,
+        string $firstSchema = 'pg_catalog',
+        string $searchPath = '"public", "pg_temp"',
+        string $database = 'acc_demo',
+        bool $ordinaryTable = true,
+        bool $persistent = false,
+    ): PDO => new class($sqlitePdo, $privileged, $writable, $firstSchema, $searchPath, $database, $ordinaryTable, $persistent, $makeBoolStmt) extends PDO
     {
         /** @var list<string> */
         public array $executed = [];
@@ -222,6 +231,9 @@ it('executes zero central queries in RuntimePostgresBindingVerifier and rejects 
             private readonly bool $privileged,
             private readonly bool $writable,
             private readonly string $firstSchema,
+            private readonly string $searchPath,
+            private readonly string $database,
+            private readonly bool $ordinaryTable,
             private readonly bool $persistent,
             private readonly Closure $makeBoolStmt,
         ) {
@@ -247,7 +259,26 @@ it('executes zero central queries in RuntimePostgresBindingVerifier and rejects 
         public function query(string $query, ?int $fetchMode = null, mixed ...$fetchModeArgs): PDOStatement|false
         {
             if (str_contains($query, 'pg_catalog.current_schemas')) {
-                return $this->inner->query("SELECT '{$this->firstSchema}' AS first_schema");
+                return new class($this->firstSchema, $this->searchPath) extends PDOStatement
+                {
+                    public function __construct(private readonly string $firstSchema, private readonly string $searchPath) {}
+
+                    public function fetch(int $mode = PDO::FETCH_DEFAULT, int $cursorOrientation = PDO::FETCH_ORI_NEXT, int $cursorOffset = 0): mixed
+                    {
+                        return ['first_schema' => $this->firstSchema, 'search_path' => $this->searchPath];
+                    }
+                };
+            }
+            if (str_contains($query, 'pg_catalog.current_database() AS db_name')) {
+                return new class($this->database) extends PDOStatement
+                {
+                    public function __construct(private readonly string $database) {}
+
+                    public function fetch(int $mode = PDO::FETCH_DEFAULT, int $cursorOrientation = PDO::FETCH_ORI_NEXT, int $cursorOffset = 0): mixed
+                    {
+                        return ['db_name' => $this->database];
+                    }
+                };
             }
             if (str_contains($query, 'AS privileged')) {
                 return ($this->makeBoolStmt)('privileged', $this->privileged);
@@ -255,8 +286,11 @@ it('executes zero central queries in RuntimePostgresBindingVerifier and rejects 
             if (str_contains($query, 'AS writable')) {
                 return ($this->makeBoolStmt)('writable', $this->writable);
             }
+            if (str_contains($query, 'AS ordinary_table')) {
+                return ($this->makeBoolStmt)('ordinary_table', $this->ordinaryTable);
+            }
 
-            $mapped = str_replace('public.tenant_binding', 'tenant_binding', $query);
+            $mapped = str_replace(['FROM ONLY public.tenant_binding', 'public.tenant_binding'], ['FROM tenant_binding', 'tenant_binding'], $query);
 
             return $this->inner->query($mapped);
         }
@@ -672,21 +706,24 @@ it('resolves management port independently (5432 default vs 6432 runtime) in Pos
 
         public function query(string $query, ?int $fetchMode = null, mixed ...$fetchModeArgs): PDOStatement|false
         {
-            if (str_contains($query, 'AS privileged') || str_contains($query, 'AS writable')) {
-                $col = str_contains($query, 'AS privileged') ? 'privileged' : 'writable';
+            if (str_contains($query, 'AS privileged') || str_contains($query, 'AS writable') || str_contains($query, 'AS ordinary_table')) {
+                $col = str_contains($query, 'AS privileged')
+                    ? 'privileged'
+                    : (str_contains($query, 'AS writable') ? 'writable' : 'ordinary_table');
+                $val = $col === 'ordinary_table';
 
-                return new class($col) extends PDOStatement
+                return new class($col, $val) extends PDOStatement
                 {
-                    public function __construct(private readonly string $col) {}
+                    public function __construct(private readonly string $col, private readonly bool $val) {}
 
                     public function fetch(int $mode = PDO::FETCH_DEFAULT, int $cursorOrientation = PDO::FETCH_ORI_NEXT, int $cursorOffset = 0): mixed
                     {
-                        return [$this->col => false];
+                        return [$this->col => $this->val];
                     }
                 };
             }
 
-            return $this->inner->query(str_replace('public.tenant_binding', 'tenant_binding', $query));
+            return $this->inner->query(str_replace(['FROM ONLY public.tenant_binding', 'public.tenant_binding'], ['FROM tenant_binding', 'tenant_binding'], $query));
         }
     };
 
@@ -886,6 +923,16 @@ it('fences the target DDL session in TemplateClonePostgreSQLManager when using a
     $serializer = new SchemaCatalogueSerializer;
     $tplDbConn = new class(new PDO('sqlite::memory:')) extends SQLiteConnection
     {
+        /** @var list<string> */
+        public array $statements = [];
+
+        public function statement($query, $bindings = []): bool
+        {
+            $this->statements[] = $query;
+
+            return true;
+        }
+
         public function select($query, $bindings = [], $useReadPdo = true, array $fetchUsing = []): array
         {
             return [];
@@ -1030,6 +1077,7 @@ it('merges validated non-persistent PDO options into PhysicalAccessFactory route
         PDO::ATTR_TIMEOUT => 10,
         PDO::ATTR_STRINGIFY_FETCHES => false,
         PDO::ATTR_PERSISTENT => false,
+        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
     ]);
 
     expect(static fn (): PhysicalAccess => $factory->fromRoute($route, [

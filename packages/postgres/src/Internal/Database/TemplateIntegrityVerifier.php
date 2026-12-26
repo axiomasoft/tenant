@@ -17,6 +17,7 @@ use Tenant\Postgres\Data\Provisioning\QualifiedTemplate;
 use Tenant\Postgres\Data\Provisioning\ResourceSnapshot;
 use Tenant\Postgres\Data\Provisioning\TemplateTrust;
 use Tenant\Postgres\Exceptions\Provisioning\TemplateIntegrityException;
+use Tenant\Postgres\SchemaSearchPath;
 
 /** @internal */
 #[Internal]
@@ -159,8 +160,11 @@ final readonly class TemplateIntegrityVerifier implements TemplateIntegrityVerif
         $connection = $this->connectionFactory->make($configuration, 'tenant-pg-template-catalogue');
 
         try {
+            SchemaSearchPath::default()->apply($connection);
+
             return $this->serializer->hash($connection);
         } finally {
+            SchemaSearchPath::resetQuietly($connection);
             $connection->disconnect();
         }
     }

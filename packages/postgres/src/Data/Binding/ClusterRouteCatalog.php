@@ -6,6 +6,7 @@ namespace Tenant\Postgres\Data\Binding;
 
 use InvalidArgumentException;
 use Packman\Attributes\Api;
+use SensitiveParameter;
 use Tenant\Postgres\Internal\Database\DbRow;
 
 /**
@@ -18,7 +19,7 @@ final readonly class ClusterRouteCatalog
     private array $clusters;
 
     /** @param list<ClusterRoute> $clusters */
-    public function __construct(array $clusters)
+    public function __construct(#[SensitiveParameter] array $clusters)
     {
         $indexed = [];
         foreach ($clusters as $cluster) {
@@ -29,6 +30,17 @@ final readonly class ClusterRouteCatalog
         }
 
         $this->clusters = $indexed;
+    }
+
+    /** @return array<string, mixed> */
+    public function __debugInfo(): array
+    {
+        $redacted = [];
+        foreach ($this->clusters as $id => $cluster) {
+            $redacted[$id] = $cluster->__debugInfo();
+        }
+
+        return ['clusters' => $redacted];
     }
 
     public function forCluster(string $clusterId): ClusterRoute

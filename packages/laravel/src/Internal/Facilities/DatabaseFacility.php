@@ -50,7 +50,7 @@ final readonly class DatabaseFacility implements Facility
             $base = (new ConfigurationUrlParser)->parseConfiguration($this->config->map('database.connections.'.$this->central));
             $this->config->set('database.connections.tenant', $this->tenantRoute($facet, $base));
         }
-        $this->databases->purge('tenant');
+        DatabaseRoutePolicy::purgeTenantConnections($this->databases);
         // Default tenant IO must refuse even in Missing/Central; central callers name their port.
         $this->databases->setDefaultConnection('tenant');
     }
@@ -60,7 +60,7 @@ final readonly class DatabaseFacility implements Facility
         if ($state->get('captured') !== true) {
             return;
         }
-        $this->databases->purge('tenant');
+        DatabaseRoutePolicy::purgeTenantConnections($this->databases);
         $this->config->set('database.connections.tenant', $state->get('config'));
         $default = $state->get('default');
         if (! is_string($default)) {
@@ -83,12 +83,14 @@ final readonly class DatabaseFacility implements Facility
     private function tenantRoute(ResourceDescriptor $facet, array $base): array
     {
         DatabaseRoutePolicy::assertRouteCredentials($facet->route);
+        DatabaseRoutePolicy::assertNoForbiddenRouteKeys($facet->route);
 
         $defaults = array_intersect_key($base, array_flip(DatabaseRoutePolicy::CENTRAL_DEFAULTS));
         $route = array_diff_key(array_replace($defaults, $facet->route, $facet->options), array_flip(DatabaseRoutePolicy::STRIPPED_ROUTING_KEYS));
         if (array_key_exists('options', $route) && ! DatabaseRoutePolicy::hasNonPersistentPdoOptions($route['options'])) {
             throw new InvalidArgumentException('facility_configuration');
         }
+        DatabaseRoutePolicy::assertSafeConfigValues($route);
         $route['driver'] = 'tenant-guarded-pgsql';
 
         return $route;

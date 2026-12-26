@@ -35,7 +35,7 @@ final readonly class GuardedFilesystem implements ResourceFilesystem
 
     public function exists(string $path): bool
     {
-        $safe = $this->safePath($path);
+        $safe = $this->safePath($path, allowEmpty: true);
 
         return $this->run(fn (): bool => $this->filesystem->exists($safe), rootWalked: true);
     }
@@ -72,6 +72,7 @@ final readonly class GuardedFilesystem implements ResourceFilesystem
     /** @param array<mixed>|string $options */
     public function put(string $path, mixed $contents, array|string $options = []): bool
     {
+        $this->assertCurrentContext();
         if ($contents instanceof File || $contents instanceof UploadedFile) {
             return $this->putFile($path, $contents, $options) !== false;
         }
@@ -87,12 +88,15 @@ final readonly class GuardedFilesystem implements ResourceFilesystem
     /** @param array<mixed>|string $options */
     public function putFile(mixed $path, mixed $file = null, array|string $options = []): string|false
     {
+        $this->assertCurrentContext();
         if ($file === null || is_array($file)) {
             [$path, $file, $options] = ['', $path, $file ?? []];
         }
 
-        $this->assertCurrentContext();
-        $file = is_string($file) ? new File($file) : $file;
+        if (is_string($file)) {
+            self::assertSafeSourceFile($file);
+            $file = new File($file);
+        }
         if (! $file instanceof File && ! $file instanceof UploadedFile) {
             throw new StorageOperationFailed('Invalid upload');
         }
@@ -103,14 +107,17 @@ final readonly class GuardedFilesystem implements ResourceFilesystem
     /** @param array<mixed>|string $options */
     public function putFileAs(mixed $path, mixed $file, mixed $name = null, array|string $options = []): string|false
     {
+        $this->assertCurrentContext();
         if ($name === null || is_array($name)) {
             [$path, $file, $name, $options] = ['', $path, $file, $name ?? []];
         }
 
-        if (! is_string($file) && ! $file instanceof File && ! $file instanceof UploadedFile) {
+        if (is_string($file)) {
+            self::assertSafeSourceFile($file);
+        } elseif (! $file instanceof File && ! $file instanceof UploadedFile) {
             throw new StorageOperationFailed('Invalid upload');
         }
-        $directory = $this->safePath($path);
+        $directory = $this->safePath($path, allowEmpty: true);
         $safeName = $this->safePath($name, rootWalked: true, directory: $directory);
         $this->assertPrivateOptions($options);
 
@@ -120,6 +127,7 @@ final readonly class GuardedFilesystem implements ResourceFilesystem
     /** @param array<mixed> $options */
     public function writeStream(string $path, mixed $resource, array $options = []): bool
     {
+        $this->assertCurrentContext();
         if (! is_resource($resource)) {
             throw new StorageOperationFailed('Invalid borrowed resource');
         }
@@ -208,7 +216,7 @@ final readonly class GuardedFilesystem implements ResourceFilesystem
     /** @return array<string> */
     public function files(?string $directory = null, bool $recursive = false): array
     {
-        $safe = $directory === null ? null : $this->safePath($directory);
+        $safe = $directory === null ? null : $this->safePath($directory, allowEmpty: true);
 
         return $this->run(fn (): array => $this->filesystem->files($safe, $recursive), rootWalked: $directory !== null);
     }
@@ -216,7 +224,7 @@ final readonly class GuardedFilesystem implements ResourceFilesystem
     /** @return array<string> */
     public function allFiles(?string $directory = null): array
     {
-        $safe = $directory === null ? null : $this->safePath($directory);
+        $safe = $directory === null ? null : $this->safePath($directory, allowEmpty: true);
 
         return $this->run(fn (): array => $this->filesystem->allFiles($safe), rootWalked: $directory !== null);
     }
@@ -224,7 +232,7 @@ final readonly class GuardedFilesystem implements ResourceFilesystem
     /** @return array<string> */
     public function directories(?string $directory = null, bool $recursive = false): array
     {
-        $safe = $directory === null ? null : $this->safePath($directory);
+        $safe = $directory === null ? null : $this->safePath($directory, allowEmpty: true);
 
         return $this->run(fn (): array => $this->filesystem->directories($safe, $recursive), rootWalked: $directory !== null);
     }
@@ -232,7 +240,7 @@ final readonly class GuardedFilesystem implements ResourceFilesystem
     /** @return array<string> */
     public function allDirectories(?string $directory = null): array
     {
-        $safe = $directory === null ? null : $this->safePath($directory);
+        $safe = $directory === null ? null : $this->safePath($directory, allowEmpty: true);
 
         return $this->run(fn (): array => $this->filesystem->allDirectories($safe), rootWalked: $directory !== null);
     }
@@ -281,20 +289,45 @@ final readonly class GuardedFilesystem implements ResourceFilesystem
     /** @param array<mixed>|string $options */
     private function assertPrivateOptions(array|string $options): void
     {
-        if ($this->localPaths) {
+        if (is_string($options)) {
+            $this->assertPrivateVisibility($options);
+
             return;
         }
-        $visibility = is_array($options) ? ($options['visibility'] ?? 'private') : $options;
-        if ($visibility !== 'private' || (is_array($options) && ($options['ACL'] ?? 'private') !== 'private')) {
-            throw new StorageOperationFailed('Scoped object storage supports private visibility only.');
+
+        foreach ($options as $key => $value) {
+            if (! is_string($key)) {
+                continue;
+            }
+            $normalized = strtolower($key);
+            if (in_array($normalized, ['visibility', 'directory_visibility', 'acl'], true)) {
+                if (! is_string($value) || $value !== 'private') {
+                    throw new StorageOperationFailed('Scoped storage supports private visibility only.');
+                }
+            }
         }
     }
 
     private function assertPrivateVisibility(string $visibility): void
     {
-        if (! $this->localPaths && $visibility !== 'private') {
-            throw new StorageOperationFailed('Scoped object storage supports private visibility only.');
+        if ($visibility !== 'private') {
+            throw new StorageOperationFailed('Scoped storage supports private visibility only.');
         }
+    }
+
+    private static function assertSafeSourceFile(string $file): void
+    {
+        if ($file === ''
+            || strlen($file) > 4096
+            || preg_match('/[\x00-\x1f\x7f]/', $file) === 1
+            || str_contains($file, '://')) {
+            throw new StorageOperationFailed('Invalid upload');
+        }
+        clearstatcache(true, $file);
+        if (is_link($file)) {
+            throw new StorageOperationFailed('Storage paths must not contain symbolic links.');
+        }
+        StoragePaths::assertRoot($file);
     }
 
     private function assertCurrentContext(): void
@@ -302,10 +335,13 @@ final readonly class GuardedFilesystem implements ResourceFilesystem
         $this->guard->check();
     }
 
-    private function safePath(mixed $path, bool $rootWalked = false, string $directory = ''): string
+    private function safePath(mixed $path, bool $rootWalked = false, string $directory = '', bool $allowEmpty = false): string
     {
         $this->assertCurrentContext();
         $decoded = StoragePaths::normalize($path);
+        if (! $allowEmpty && trim($decoded, '/') === '') {
+            throw new StorageOperationFailed('Storage path must not target the storage root.');
+        }
         $this->assertNoSymlink(path: $directory.'/'.$decoded, rootWalked: $rootWalked);
 
         return $decoded;

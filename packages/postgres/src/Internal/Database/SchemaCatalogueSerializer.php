@@ -29,11 +29,14 @@ final class SchemaCatalogueSerializer
         $relations = $connection->select(<<<'SQL'
             SELECT n.nspname AS schema_name, c.relname AS table_name,
                    c.relpersistence AS persistence, c.relreplident AS replica_identity
-            FROM pg_class c
-            INNER JOIN pg_namespace n ON n.oid = c.relnamespace
+            FROM pg_catalog.pg_class c
+            INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
             WHERE c.relkind = 'r'
+              AND c.relpersistence <> 't'
               AND n.nspname NOT IN ('pg_catalog', 'information_schema')
               AND n.nspname NOT LIKE 'pg_toast%'
+              AND n.nspname NOT LIKE 'pg_temp%'
+              AND n.nspname NOT LIKE 'pg_toast_temp%'
             ORDER BY n.nspname COLLATE "C", c.relname COLLATE "C"
             SQL);
 
@@ -63,8 +66,8 @@ final class SchemaCatalogueSerializer
             ];
         }, $connection->select(<<<'SQL'
             SELECT e.extname AS name, n.nspname AS schema_name, e.extversion AS version
-            FROM pg_extension e
-            INNER JOIN pg_namespace n ON n.oid = e.extnamespace
+            FROM pg_catalog.pg_extension e
+            INNER JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
             ORDER BY e.extname COLLATE "C"
             SQL));
 
@@ -104,15 +107,15 @@ final class SchemaCatalogueSerializer
             ];
         }, $connection->select(
             query: <<<'SQL'
-            SELECT a.attname AS name, a.attnum AS ordinal, format_type(a.atttypid, a.atttypmod) AS type_name,
-                   NOT a.attnotnull AS nullable, pg_get_expr(d.adbin, d.adrelid, false) AS default_expression,
+            SELECT a.attname AS name, a.attnum AS ordinal, pg_catalog.format_type(a.atttypid, a.atttypmod) AS type_name,
+                   NOT a.attnotnull AS nullable, pg_catalog.pg_get_expr(d.adbin, d.adrelid, false) AS default_expression,
                    a.attidentity AS identity_kind, a.attgenerated AS generated_kind,
-                   CASE WHEN coll.oid IS NULL THEN NULL ELSE coll.collnamespace::regnamespace::text || '.' || coll.collname END AS collation_name
-            FROM pg_attribute a
-            INNER JOIN pg_class c ON c.oid = a.attrelid
-            INNER JOIN pg_namespace n ON n.oid = c.relnamespace
-            LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
-            LEFT JOIN pg_collation coll ON coll.oid = a.attcollation AND a.attcollation <> 0
+                   CASE WHEN coll.oid IS NULL THEN NULL ELSE coll.collnamespace::pg_catalog.regnamespace::text || '.' || coll.collname END AS collation_name
+            FROM pg_catalog.pg_attribute a
+            INNER JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+            INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+            LEFT JOIN pg_catalog.pg_collation coll ON coll.oid = a.attcollation AND a.attcollation <> 0
             WHERE n.nspname = ? AND c.relname = ? AND a.attnum > 0 AND NOT a.attisdropped
             ORDER BY a.attnum
             SQL,
@@ -136,11 +139,11 @@ final class SchemaCatalogueSerializer
             ];
         }, $connection->select(
             query: <<<'SQL'
-            SELECT con.conname AS name, con.contype AS type, pg_get_constraintdef(con.oid, false) AS definition,
+            SELECT con.conname AS name, con.contype AS type, pg_catalog.pg_get_constraintdef(con.oid, false) AS definition,
                    con.convalidated AS validated, con.condeferrable AS deferrable, con.condeferred AS initially_deferred
-            FROM pg_constraint con
-            INNER JOIN pg_class c ON c.oid = con.conrelid
-            INNER JOIN pg_namespace n ON n.oid = c.relnamespace
+            FROM pg_catalog.pg_constraint con
+            INNER JOIN pg_catalog.pg_class c ON c.oid = con.conrelid
+            INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
             WHERE n.nspname = ? AND c.relname = ?
             ORDER BY con.conname COLLATE "C"
             SQL,
@@ -162,12 +165,12 @@ final class SchemaCatalogueSerializer
             ];
         }, $connection->select(
             query: <<<'SQL'
-            SELECT i.relname AS name, pg_get_indexdef(i.oid, 0, false) AS definition,
+            SELECT i.relname AS name, pg_catalog.pg_get_indexdef(i.oid, 0, false) AS definition,
                    idx.indisvalid AS valid, idx.indisready AS ready
-            FROM pg_index idx
-            INNER JOIN pg_class c ON c.oid = idx.indrelid
-            INNER JOIN pg_namespace n ON n.oid = c.relnamespace
-            INNER JOIN pg_class i ON i.oid = idx.indexrelid
+            FROM pg_catalog.pg_index idx
+            INNER JOIN pg_catalog.pg_class c ON c.oid = idx.indrelid
+            INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            INNER JOIN pg_catalog.pg_class i ON i.oid = idx.indexrelid
             WHERE n.nspname = ? AND c.relname = ?
             ORDER BY i.relname COLLATE "C"
             SQL,

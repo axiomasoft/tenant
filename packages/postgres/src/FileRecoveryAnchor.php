@@ -5,11 +5,13 @@ declare(strict_types=1);
 namespace Tenant\Postgres;
 
 use Closure;
+use JsonException;
 use Packman\Attributes\Api;
 use RuntimeException;
 use Tenant\Postgres\Contracts\Lifecycle\RecoveryAnchor;
 use Tenant\Postgres\Exceptions\RecoveryUnsupported;
 use Tenant\Postgres\Exceptions\RetentionHistoryMissing;
+use Throwable;
 
 /** Keep on independent durable storage, never inside the catalog backup/restore cohort. */
 #[Api(since: '1.0')]
@@ -80,15 +82,24 @@ final readonly class FileRecoveryAnchor implements RecoveryAnchor
     private function locked(Closure $work): mixed
     {
         $dir = dirname($this->path);
-        if (! is_dir($dir) || is_link($dir) || is_link($this->path) || (fileperms($dir) & 0077) !== 0) {
+        $lockPath = $this->path.'.lock';
+        clearstatcache(true, $dir);
+        clearstatcache(true, $this->path);
+        clearstatcache(true, $lockPath);
+        if (! is_dir($dir) || is_link($dir) || is_link($this->path) || is_link($lockPath) || (fileperms($dir) & 0077) !== 0) {
             throw new RecoveryUnsupported('Recovery anchor needs private independent directory.');
         }
-        $lock = fopen($this->path.'.lock', 'c');
+        $lock = fopen($lockPath, 'c');
         if ($lock === false) {
             throw new RecoveryUnsupported('Recovery anchor lock unavailable.');
         }
-        chmod($this->path.'.lock', 0600);
         try {
+            $stat = fstat($lock);
+            clearstatcache(true, $lockPath);
+            if (is_link($lockPath) || ! is_array($stat) || ($stat['mode'] & 0170000) !== 0100000) {
+                throw new RecoveryUnsupported('Recovery anchor lock must be a regular file.');
+            }
+            chmod($lockPath, 0600);
             if (! flock($lock, LOCK_EX)) {
                 throw new RecoveryUnsupported('Recovery anchor lock unavailable.');
             }
@@ -103,10 +114,19 @@ final readonly class FileRecoveryAnchor implements RecoveryAnchor
     /** @return array{generation: string, entries: array<string, array<string, mixed>>} */
     private function read(): array
     {
-        if (! is_file($this->path)) {
+        clearstatcache(true, $this->path);
+        if (is_link($this->path) || ! is_file($this->path)) {
             throw new RecoveryUnsupported('recovery_unsupported: external anchor unavailable');
         }
-        $data = json_decode((string) file_get_contents($this->path), true, flags: JSON_THROW_ON_ERROR);
+        $raw = file_get_contents($this->path);
+        if ($raw === false) {
+            throw new RecoveryUnsupported('recovery_unsupported: external anchor unreadable');
+        }
+        try {
+            $data = json_decode($raw, true, flags: JSON_THROW_ON_ERROR);
+        } catch (JsonException) {
+            throw new RecoveryUnsupported('Invalid recovery anchor.');
+        }
         if (! is_array($data) || ! is_string($data['generation'] ?? null) || preg_match('/^[a-f0-9]{32}$/D', $data['generation']) !== 1 || ! is_array($data['entries'] ?? null)) {
             throw new RecoveryUnsupported('Invalid recovery anchor.');
         }
@@ -136,17 +156,28 @@ final readonly class FileRecoveryAnchor implements RecoveryAnchor
         if ($file === false) {
             throw new RecoveryUnsupported('Cannot persist anchor.');
         }
-        chmod($tmp, 0600);
-        $bytes = json_encode($data, JSON_THROW_ON_ERROR);
         try {
-            if (fwrite($file, $bytes) !== strlen($bytes) || ! fflush($file) || ! fsync($file)) {
-                throw new RecoveryUnsupported('Cannot persist anchor.');
+            chmod($tmp, 0600);
+            try {
+                $bytes = json_encode($data, JSON_THROW_ON_ERROR);
+            } catch (JsonException) {
+                throw new RecoveryUnsupported('Cannot encode anchor.');
             }
-        } finally {
-            fclose($file);
-        }
-        if (! rename($tmp, $this->path)) {
-            throw new RecoveryUnsupported('Cannot commit anchor.');
+            try {
+                if (fwrite($file, $bytes) !== strlen($bytes) || ! fflush($file) || ! fsync($file)) {
+                    throw new RecoveryUnsupported('Cannot persist anchor.');
+                }
+            } finally {
+                fclose($file);
+            }
+            if (! rename($tmp, $this->path)) {
+                throw new RecoveryUnsupported('Cannot commit anchor.');
+            }
+        } catch (Throwable $failure) {
+            if (is_file($tmp)) {
+                @unlink($tmp);
+            }
+            throw $failure;
         }
         $directory = fopen(dirname($this->path), 'r');
         if ($directory === false) {

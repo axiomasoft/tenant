@@ -69,6 +69,36 @@
                     ],
                     "return": null,
                     "doc": []
+                },
+                "__serialize": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [],
+                    "return": "array",
+                    "doc": []
+                },
+                "__unserialize": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [
+                        {
+                            "name": "data",
+                            "type": "array",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "flags": 0
+                        }
+                    ],
+                    "return": "void",
+                    "doc": []
                 }
             },
             "properties": {
@@ -775,6 +805,35 @@
                         }
                     ],
                     "return": "Tenant\\Contracts\\Context\\FacetAccess",
+                    "doc": []
+                }
+            },
+            "properties": {},
+            "constants": [],
+            "enum_backing": null,
+            "enum_cases": [],
+            "spi_kind": "call"
+        },
+        "Tenant\\Contracts\\Runtime\\RuntimeGeneration": {
+            "kind": "interface",
+            "layer": "spi",
+            "since": "1.0",
+            "final": false,
+            "readonly": false,
+            "abstract": false,
+            "extends": [],
+            "implements": [],
+            "uses": [],
+            "doc": [],
+            "methods": {
+                "generation": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [],
+                    "return": "int",
                     "doc": []
                 }
             },
@@ -3837,7 +3896,7 @@
                             "variadic": false,
                             "optional": true,
                             "default": "[]",
-                            "flags": 68
+                            "flags": 0
                         }
                     ],
                     "return": null,
@@ -4155,6 +4214,7 @@
             "abstract": false,
             "extends": [],
             "implements": [
+                "Tenant\\Contracts\\Runtime\\RuntimeGeneration",
                 "Tenant\\Contracts\\Runtime\\TenantRuntime"
             ],
             "uses": [],
@@ -4274,6 +4334,16 @@
                         }
                     ],
                     "return": "Tenant\\Data\\Runtime\\FrameToken",
+                    "doc": []
+                },
+                "generation": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [],
+                    "return": "int",
                     "doc": []
                 },
                 "guard": {

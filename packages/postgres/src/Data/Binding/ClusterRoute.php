@@ -6,6 +6,7 @@ namespace Tenant\Postgres\Data\Binding;
 
 use InvalidArgumentException;
 use Packman\Attributes\Api;
+use SensitiveParameter;
 use Tenant\Postgres\Internal\Database\PostgresIdentifier;
 use Tenant\Postgres\Internal\Database\PostgresRoute;
 
@@ -27,7 +28,9 @@ final readonly class ClusterRoute
      */
     public function __construct(
         public string $clusterId,
+        #[SensitiveParameter]
         array $managementRoute,
+        #[SensitiveParameter]
         array $runtimeRoute,
     ) {
         if ($clusterId === '') {
@@ -36,6 +39,16 @@ final readonly class ClusterRoute
 
         $this->managementRoute = self::validateEndpoint($managementRoute, 'management');
         $this->runtimeRoute = self::validateEndpoint($runtimeRoute, 'runtime');
+    }
+
+    /** @return array<string, mixed> */
+    public function __debugInfo(): array
+    {
+        return [
+            'clusterId' => $this->clusterId,
+            'managementRoute' => PostgresRoute::redact($this->managementRoute),
+            'runtimeRoute' => PostgresRoute::redact($this->runtimeRoute),
+        ];
     }
 
     /** @return array<string, mixed> */

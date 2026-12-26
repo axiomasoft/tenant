@@ -59,6 +59,7 @@ final readonly class RuntimePostgresBindingVerifier implements RuntimeConnection
                     throw new RuntimeException('Persistent PDO connections are forbidden.');
                 }
                 SchemaSearchPath::default()->apply($pdo);
+                PostgresBindingChecks::assertCurrentDatabase($pdo, $signedRoute->database);
                 PostgresBindingChecks::verifyPdo(
                     $pdo,
                     $input->expected->resourceRef,
@@ -93,6 +94,7 @@ final readonly class RuntimePostgresBindingVerifier implements RuntimeConnection
             }
 
             PostgresBindingChecks::assertPgTempNotFirst($connection);
+            PostgresBindingChecks::assertCurrentDatabase($connection, $signedRoute->database);
             PostgresBindingChecks::verifyPdo(
                 $connection,
                 $input->expected->resourceRef,
