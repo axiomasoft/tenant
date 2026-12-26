@@ -11,6 +11,11 @@ use Tenant\Data\Context\ExtensionRef;
 #[Internal]
 final class Validate
 {
+    public static function isQualifiedId(string $value): bool
+    {
+        return strlen($value) <= 128 && preg_match('/^[a-z][a-z0-9._-]*:[a-z][a-z0-9._\/-]*$/D', $value) === 1;
+    }
+
     /**
      * @param  list<ExtensionRef>  $actual
      * @param  list<ExtensionRef>  $expected
@@ -20,22 +25,54 @@ final class Validate
         if (count($actual) !== count($expected)) {
             return false;
         }
+
+        $inOrder = true;
         foreach ($expected as $index => $reference) {
-            $other = $actual[$index];
-            if ($other->type !== $reference->type || $other->version !== $reference->version || $other->required !== $reference->required) {
-                return false;
+            if ($actual[$index]->type !== $reference->type) {
+                $inOrder = false;
+
+                break;
             }
-            $actualRefs = $other->refs;
-            $expectedRefs = $reference->refs;
-            // Maps have no insertion order semantics; opaque values never undergo numeric coercion.
-            ksort($actualRefs, SORT_STRING);
-            ksort($expectedRefs, SORT_STRING);
-            if ($actualRefs !== $expectedRefs) {
+            if (! self::sameExtension($actual[$index], $reference)) {
                 return false;
             }
         }
 
+        if ($inOrder) {
+            return true;
+        }
+
+        $byType = [];
+        foreach ($actual as $extension) {
+            if (isset($byType[$extension->type])) {
+                return false;
+            }
+            $byType[$extension->type] = $extension;
+        }
+
+        foreach ($expected as $reference) {
+            $other = $byType[$reference->type] ?? null;
+            if ($other === null || ! self::sameExtension($other, $reference)) {
+                return false;
+            }
+            unset($byType[$reference->type]);
+        }
+
         return true;
+    }
+
+    private static function sameExtension(ExtensionRef $actual, ExtensionRef $expected): bool
+    {
+        if ($actual->type !== $expected->type || $actual->version !== $expected->version || $actual->required !== $expected->required) {
+            return false;
+        }
+        $actualRefs = $actual->refs;
+        $expectedRefs = $expected->refs;
+        // Maps have no insertion order semantics; opaque values never undergo numeric coercion.
+        ksort($actualRefs, SORT_STRING);
+        ksort($expectedRefs, SORT_STRING);
+
+        return $actualRefs === $expectedRefs;
     }
 
     /** @param array<mixed> $extensions */

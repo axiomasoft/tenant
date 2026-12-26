@@ -9,6 +9,7 @@ use Packman\Attributes\Internal;
 use Tenant\Composition\CompiledComposition;
 use Tenant\Contracts\Context\ContextResolver;
 use Tenant\Contracts\Context\ExtensionDecoder;
+use Tenant\Contracts\Runtime\PhaseContext;
 use Tenant\Contracts\Verification\BindingVerifier;
 use Tenant\Data\Composition\CapabilityId;
 use Tenant\Data\Context\Purpose;
@@ -24,12 +25,14 @@ use Tenant\Exceptions\TenantFailure;
 use Tenant\Exceptions\Verification\BindingMismatch;
 use Tenant\Exceptions\Verification\StaleIncarnation;
 use Tenant\Exceptions\Verification\StaleRoute;
+use Tenant\Internal\Composition\ServiceSlots;
 use Tenant\Internal\Validation\Validate;
 
 /**
  * @internal Resolves a selection through the host resolver and proves the result matches it:
  * profile, mode, identity, extensions and the expected binding. Also runs the profile's binding
- * verifier. Holds no state, so a failure here never leaves the runtime half-published.
+ * verifier and extension decoders. Holds no state, so a failure here never leaves the runtime
+ * half-published.
  */
 #[Internal]
 final readonly class SelectionResolver
@@ -42,11 +45,11 @@ final readonly class SelectionResolver
         if (! is_array($profile) || ($profile['version'] ?? null) !== $selection->expectedProfile->version || ! is_array($profile['modes'] ?? null) || ! in_array($selection->mode->value, $profile['modes'], true)) {
             throw new UnsupportedProfile;
         }
-        if (isset($profile['bindingCapability']) && (! is_string($profile['bindingCapability']) || ! ($this->composition->services['tenant:binding/default'] ?? null) instanceof BindingVerifier)) {
+        if (isset($profile['bindingCapability']) && (! is_string($profile['bindingCapability']) || ! ($this->composition->services[ServiceSlots::BINDING_DEFAULT] ?? null) instanceof BindingVerifier)) {
             throw new TenantFailure('unsupported_capability');
         }
         foreach ($selection->extensions as $extension) {
-            if ($extension->required && ! ($this->composition->services['tenant:extension/'.$extension->type.'/'.$extension->version] ?? null) instanceof ExtensionDecoder) {
+            if ($extension->required && ! ($this->composition->services[ServiceSlots::extension($extension->type, $extension->version)] ?? null) instanceof ExtensionDecoder) {
                 throw new UnsupportedExtension;
             }
         }
@@ -95,7 +98,7 @@ final readonly class SelectionResolver
         }
         $profile = $this->composition->profiles[$selection->expectedProfile->id] ?? null;
         $capability = is_array($profile) ? ($profile['bindingCapability'] ?? null) : null;
-        $verifier = $this->composition->services['tenant:binding/default'] ?? null;
+        $verifier = $this->composition->services[ServiceSlots::BINDING_DEFAULT] ?? null;
         if ($capability === null && $verifier === null) {
             return;
         } // Trusted synthetic no-IO resolver profile.
@@ -106,6 +109,16 @@ final readonly class SelectionResolver
         $proof = $verifier->verify(new BindingVerificationInput($expected, $resolved->facets->require(new CapabilityId($capability))));
         if ($proof->expected->resourceRef !== $expected->resourceRef || $proof->expected->incarnation !== $expected->incarnation || $proof->expected->routeRevision !== $expected->routeRevision) {
             throw new BindingMismatch;
+        }
+    }
+
+    public function validateExtensions(Selection $selection, PhaseContext $phase, Purpose $purpose): void
+    {
+        foreach ($selection->extensions as $extension) {
+            $decoder = $this->composition->services[ServiceSlots::extension($extension->type, $extension->version)] ?? null;
+            if ($decoder instanceof ExtensionDecoder) {
+                $decoder->validate($extension, $phase, $purpose);
+            }
         }
     }
 }

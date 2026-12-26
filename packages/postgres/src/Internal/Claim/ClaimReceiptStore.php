@@ -21,6 +21,7 @@ use Tenant\Postgres\Exceptions\OriginalOperationMissing;
 use Tenant\Postgres\Exceptions\ResourceQuarantined;
 use Tenant\Postgres\Internal\Database\DbRow;
 use Tenant\Postgres\Internal\Database\ResourceStatus;
+use Tenant\Postgres\Internal\Lifecycle\OperationReceiptMapper;
 use Tenant\Postgres\Internal\Recovery\AnchorHistory;
 use Tenant\Postgres\OperationKey;
 use Tenant\Postgres\OperationReceipt;
@@ -175,33 +176,11 @@ final readonly class ClaimReceiptStore
 
     private function provisionReceipt(object $r): OperationReceipt
     {
-        return new OperationReceipt(
-            DbRow::str($r, 'id'),
-            DbRow::str($r, 'intent_digest'),
-            DbRow::str($r, 'resource_ref'),
-            DbRow::str($r, 'incarnation'),
-            DbRow::int($r, 'attempt_generation'),
-            OperationStatus::from(DbRow::str($r, 'status')),
-            DbRow::int($r, 'receipt_version'),
-            ObservedEffect::from(DbRow::str($r, 'observed_effect')),
-            DbRow::bool($r, 'cancel_requested'),
-            new OperationKey(DbRow::str($r, 'key_namespace'), DbRow::str($r, 'operation_key')),
-        );
+        return OperationReceiptMapper::fromProvisionRow($r);
     }
 
     private function receipt(object $row): OperationReceipt
     {
-        return new OperationReceipt(
-            DbRow::str($row, 'id'),
-            DbRow::str($row, 'intent_digest'),
-            DbRow::str($row, 'resource_ref'),
-            DbRow::str($row, 'incarnation'),
-            DbRow::int($row, 'attempt_generation'),
-            OperationStatus::from(DbRow::str($row, 'status')),
-            DbRow::int($row, 'receipt_version'),
-            ObservedEffect::from(DbRow::str($row, 'observed_effect')),
-            false,
-            new OperationKey(DbRow::str($row, 'key_namespace'), DbRow::str($row, 'operation_key')),
-        );
+        return OperationReceiptMapper::fromClaimRow($row);
     }
 }

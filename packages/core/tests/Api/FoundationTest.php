@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Tenant\Composition\CompiledComposition;
 use Tenant\Composition\CompositionBuilder;
+use Tenant\Contracts\Context\ContextResolver;
 use Tenant\Contracts\Runtime\Facility;
 use Tenant\Contracts\Runtime\FrameState;
 use Tenant\Contracts\Runtime\ParticipantFactory;
@@ -13,10 +14,12 @@ use Tenant\Data\Composition\CapabilityId;
 use Tenant\Data\Composition\ParticipantDeclaration;
 use Tenant\Data\Context\ContextReference;
 use Tenant\Data\Context\ContextState;
+use Tenant\Data\Context\FacetBindings;
 use Tenant\Data\Context\IsolationContext;
 use Tenant\Data\Context\IsolationIdentity;
 use Tenant\Data\Context\ProfileRef;
 use Tenant\Data\Context\Purpose;
+use Tenant\Data\Context\ResolvedIsolation;
 use Tenant\Data\Context\Selection;
 use Tenant\Data\Verification\BindingExpectation;
 use Tenant\Enums\ContextKind;
@@ -148,4 +151,55 @@ it('exposes the validated reference as typed properties', function (): void {
     expect(fn (): ContextReference => new ContextReference($single))->toThrow(InvalidArgumentException::class, 'Invalid single profile')
         ->and(fn (): ContextReference => new ContextReference(['mode' => 'shared'] + $single))->toThrow(InvalidArgumentException::class)
         ->and(new ContextReference(['profileId' => 'single'] + $single)->profile)->toEqual(ProfileRef::single());
+});
+
+it('deduplicates self-provided capabilities per participant and per service', function (): void {
+    $cap = new CapabilityId('acme:feature');
+    $builder = new CompositionBuilder(['php-scoped' => ['version' => 1, 'modes' => ['tenant'], 'requiredCapabilities' => [$cap->id]]]);
+    $builder->register(declaration('acme:provider', [$cap, $cap]));
+    $builder->register(declaration('acme:consumer', [], [$cap]));
+
+    expect($builder->compile()->orderedIds)->toBe(['acme:provider', 'acme:consumer']);
+
+    $resolver = new class implements ContextResolver
+    {
+        public function resolve(Selection $selection, Purpose $purpose): ResolvedIsolation
+        {
+            return new ResolvedIsolation(ContextState::central(), new FacetBindings([]));
+        }
+    };
+    $serviceBuilder = new CompositionBuilder(
+        ['php-scoped' => ['version' => 1, 'modes' => ['central'], 'requiredCapabilities' => [$cap->id]]],
+        [['id' => 'acme:resolver', 'slot' => 'tenant:resolver/default', 'spiVersion' => 1, 'service' => $resolver, 'capabilities' => [$cap->id, $cap->id]]],
+    );
+    $serviceBuilder->register(declaration('acme:consumer', [], [$cap]));
+
+    expect($serviceBuilder->compile()->orderedIds)->toBe(['acme:consumer']);
+});
+
+it('rejects malformed service definitions, invalid service capabilities, and invalid profile metadata at compile time', function (): void {
+    $resolver = new class implements ContextResolver
+    {
+        public function resolve(Selection $selection, Purpose $purpose): ResolvedIsolation
+        {
+            return new ResolvedIsolation(ContextState::central(), new FacetBindings([]));
+        }
+    };
+
+    expect(fn (): CompiledComposition => new CompositionBuilder([], ['not-an-array'])->compile())
+        ->toThrow(TenantFailure::class, 'unsupported_capability')
+        ->and(fn (): CompiledComposition => new CompositionBuilder([], [['id' => 'acme:r', 'slot' => 'tenant:resolver/default', 'spiVersion' => 1, 'service' => $resolver, 'capabilities' => ['INVALID CAP']]])->compile())
+        ->toThrow(TenantFailure::class, 'unsupported_capability')
+        ->and(fn (): CompiledComposition => new CompositionBuilder([], [['id' => 'acme:r', 'slot' => 'tenant:resolver/default', 'spiVersion' => 1, 'service' => $resolver, 'capabilities' => 'acme:cap']])->compile())
+        ->toThrow(TenantFailure::class, 'unsupported_capability')
+        ->and(fn (): CompiledComposition => new CompositionBuilder(['php-scoped' => ['version' => 0, 'modes' => ['tenant']]])->compile())
+        ->toThrow(TenantFailure::class, 'unsupported_profile')
+        ->and(fn (): CompiledComposition => new CompositionBuilder(['php-scoped' => ['version' => 1, 'modes' => []]])->compile())
+        ->toThrow(TenantFailure::class, 'unsupported_profile')
+        ->and(fn (): CompiledComposition => new CompositionBuilder(['php-scoped' => ['version' => 1, 'modes' => ['bogus']]])->compile())
+        ->toThrow(TenantFailure::class, 'unsupported_profile')
+        ->and(fn (): CompiledComposition => new CompositionBuilder(['php-scoped' => ['version' => 1, 'modes' => ['tenant'], 'bindingCapability' => 'NOT VALID']])->compile())
+        ->toThrow(TenantFailure::class, 'unsupported_capability')
+        ->and(fn (): CompiledComposition => new CompositionBuilder(['php-scoped' => ['version' => 1, 'modes' => ['tenant'], 'bindingCapability' => 'acme:binding']])->compile())
+        ->toThrow(TenantFailure::class, 'unsupported_capability');
 });

@@ -23,6 +23,38 @@ final class PostgresRoute
         return $port >= 1 && $port <= 65535 ? $port : null;
     }
 
+    /**
+     * @param  array<string, mixed>  $left
+     * @param  array<string, mixed>  $right
+     */
+    public static function sameEndpoint(
+        array $left,
+        array $right,
+        bool $matchDatabase = false,
+        bool $matchUsername = false,
+    ): bool {
+        $leftPort = self::normalizePort($left['port'] ?? 5432);
+        $rightPort = self::normalizePort($right['port'] ?? 5432);
+
+        if ($leftPort === null || $rightPort === null || $leftPort !== $rightPort) {
+            return false;
+        }
+
+        if (($left['host'] ?? null) !== ($right['host'] ?? null)) {
+            return false;
+        }
+
+        if ($matchDatabase && ($left['database'] ?? null) !== ($right['database'] ?? null)) {
+            return false;
+        }
+
+        if ($matchUsername && ($left['username'] ?? null) !== ($right['username'] ?? null)) {
+            return false;
+        }
+
+        return true;
+    }
+
     /** @param array<string, mixed> $route */
     public static function isDirect(array $route): bool
     {
@@ -80,13 +112,7 @@ final class PostgresRoute
     {
         $route = self::enforceNonPersistent($route);
         if (! is_string($route['database'] ?? null) || $route['database'] === '') {
-            $routePort = $route['port'] ?? 5432;
-            $fallbackPort = $fallbackRoute['port'] ?? 5432;
-            $sameEndpoint = $fallbackRoute !== null
-                && ($route['host'] ?? null) === ($fallbackRoute['host'] ?? null)
-                && (is_int($routePort) || is_string($routePort))
-                && (is_int($fallbackPort) || is_string($fallbackPort))
-                && (int) $routePort === (int) $fallbackPort;
+            $sameEndpoint = $fallbackRoute !== null && self::sameEndpoint($route, $fallbackRoute);
             $fallbackDb = $sameEndpoint && is_string($fallbackRoute['database'] ?? null) && $fallbackRoute['database'] !== ''
                 ? $fallbackRoute['database']
                 : 'postgres';

@@ -5,8 +5,6 @@ declare(strict_types=1);
 namespace Tenant\Internal\Runtime;
 
 use Packman\Attributes\Internal;
-use Tenant\Composition\CompiledComposition;
-use Tenant\Contracts\Context\ExtensionDecoder;
 use Tenant\Data\Context\FacetBindings;
 use Tenant\Data\Context\Selection;
 use Tenant\Enums\IsolationMode;
@@ -22,7 +20,7 @@ use Throwable;
 #[Internal]
 final readonly class FrameRestorer
 {
-    public function __construct(private SelectionResolver $selections, private CompiledComposition $composition) {}
+    public function __construct(private SelectionResolver $selections) {}
 
     public function restore(Frame $frame, ?Frame $previous): RestoreOutcome
     {
@@ -42,7 +40,7 @@ final readonly class FrameRestorer
         } catch (Throwable $failure) {
             $failures[] = $failure;
         }
-        $restore = new TransitionContext($resolved->context ?? $frame->previous, $resolved->facets ?? new FacetBindings([]), $failures === []);
+        $restore = new RestorePhaseContext($resolved->context ?? $frame->previous, $resolved->facets ?? new FacetBindings([]), $failures === []);
         try {
             foreach (array_reverse($frame->started) as [$facility, $state]) {
                 try {
@@ -62,14 +60,9 @@ final readonly class FrameRestorer
         if ($previous !== null && $resolved !== null) {
             try {
                 $this->selections->verifyBinding($previous->selection, $resolved);
-                $phase = new TransitionContext($resolved->context, $resolved->facets);
+                $phase = new ActivationPhaseContext($resolved->context, $resolved->facets);
                 try {
-                    foreach ($previous->selection->extensions as $extension) {
-                        $decoder = $this->composition->services['tenant:extension/'.$extension->type.'/'.$extension->version] ?? null;
-                        if ($decoder instanceof ExtensionDecoder) {
-                            $decoder->validate($extension, $phase, $previous->purpose);
-                        }
-                    }
+                    $this->selections->validateExtensions($previous->selection, $phase, $previous->purpose);
                 } finally {
                     $phase->close();
                 }

@@ -7,13 +7,12 @@ namespace Tenant\Postgres\Internal\Database;
 use Packman\Attributes\Internal;
 use stdClass;
 use Tenant\Postgres\Exceptions\Provisioning\TemplateIntegrityException;
+use Tenant\Postgres\Internal\Crypto\Base64Url;
 
-use function base64_decode;
 use function hash;
 use function is_array;
 use function preg_match;
 use function sodium_crypto_sign_verify_detached;
-use function strtr;
 
 /** @internal */
 #[Internal]
@@ -58,8 +57,8 @@ final readonly class TemplateManifest
             throw new TemplateIntegrityException('The template manifest key is not trusted.');
         }
 
-        $signature = self::decodeBase64Url($this->signature);
-        $publicKey = self::decodeBase64Url($key);
+        $signature = Base64Url::decode($this->signature, 'The template manifest has invalid base64url data.');
+        $publicKey = Base64Url::decode($key, 'The template manifest has invalid base64url data.');
         $payload = $serializer->encode($this->payload);
         $message = "tenant-template-manifest/v1\0".$payload;
 
@@ -88,17 +87,5 @@ final readonly class TemplateManifest
             || $expected !== $actualHash) {
             throw new TemplateIntegrityException('The expected, recorded and actual template hashes must match.');
         }
-    }
-
-    /** @return non-empty-string */
-    private static function decodeBase64Url(string $value): string
-    {
-        $decoded = base64_decode(strtr($value, '-_', '+/'), strict: true);
-
-        if ($decoded === false || $decoded === '') {
-            throw new TemplateIntegrityException('The template manifest has invalid base64url data.');
-        }
-
-        return $decoded;
     }
 }

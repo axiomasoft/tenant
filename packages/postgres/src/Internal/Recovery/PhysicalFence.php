@@ -10,6 +10,7 @@ use Packman\Attributes\Internal;
 use Tenant\Postgres\Exceptions\OperationUnknown;
 use Tenant\Postgres\Exceptions\ResourceQuarantined;
 use Tenant\Postgres\Internal\Database\DbRow;
+use Tenant\Postgres\Internal\Database\PostgresRoute;
 use Throwable;
 
 /** Runs a physical operation under a session advisory lock keyed by the target database; the work can re-check that the same backend still holds it. */
@@ -52,15 +53,7 @@ final readonly class PhysicalFence
 
     public static function sameServer(Connection $left, Connection $right): bool
     {
-        $leftConfig = DbRow::configMap($left);
-        $rightConfig = DbRow::configMap($right);
-        $leftPort = $leftConfig['port'] ?? 5432;
-        $rightPort = $rightConfig['port'] ?? 5432;
-
-        return ($leftConfig['host'] ?? null) === ($rightConfig['host'] ?? null)
-            && (is_int($leftPort) || is_string($leftPort))
-            && (is_int($rightPort) || is_string($rightPort))
-            && (int) $leftPort === (int) $rightPort;
+        return PostgresRoute::sameEndpoint(DbRow::configMap($left), DbRow::configMap($right));
     }
 
     /**

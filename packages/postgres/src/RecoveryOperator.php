@@ -24,6 +24,7 @@ use Tenant\Postgres\Exceptions\ResourceQuarantined;
 use Tenant\Postgres\Internal\Binding\PostgresBindingVerifier;
 use Tenant\Postgres\Internal\Database\DbRow;
 use Tenant\Postgres\Internal\Database\MarkerWriter;
+use Tenant\Postgres\Internal\Database\PostgresIdentifier;
 use Tenant\Postgres\Internal\Database\PostgresRoute;
 use Tenant\Postgres\Internal\Database\ResourceStatus;
 use Tenant\Postgres\Internal\Lifecycle\LifecycleJournal;
@@ -68,7 +69,9 @@ final readonly class RecoveryOperator
     public function quarantine(RecoveryPlan $plan, Admission $admission): string
     {
         $admission->assertAllowed($plan->intent->purpose, $plan->intent->targetResourceRef);
-        if ($plan->intentDigest !== $plan->intent->digest() || $plan->externalGeneration !== $this->journal->assertHistory() || serialize($this->admit($plan->intent, $admission)) !== serialize($plan)) {
+        if ($plan->intentDigest !== $plan->intent->digest()
+            || $plan->externalGeneration !== $this->journal->assertHistory()
+            || ! self::samePlan($this->admit($plan->intent, $admission), $plan)) {
             throw new ResourceQuarantined('Stale or altered recovery plan.');
         }
         $this->target($plan->intent);
@@ -114,25 +117,18 @@ final readonly class RecoveryOperator
             }
             $route = ($this->managementRoute)($row);
             $rowDatabase = DbRow::str($row, 'database_name');
-            $routePort = $route['port'] ?? 5432;
             $routeHost = $route['host'] ?? null;
             if (! PostgresRoute::isDirect($route)
                 || ($route['database'] ?? null) !== $rowDatabase
                 || ! is_string($routeHost)
                 || $routeHost === ''
-                || (! is_int($routePort) && ! is_string($routePort))
-                || (int) $routePort < 1
-                || (int) $routePort > 65535
-                || preg_match('/^[A-Za-z0-9_]{1,63}$/D', $this->runtimeRole) !== 1) {
+                || PostgresRoute::normalizePort($route['port'] ?? 5432) === null
+                || ! PostgresIdentifier::isValid($this->runtimeRole)) {
                 throw new ResourceQuarantined('Recovery route mismatch.');
             }
             if ($this->clusters !== null) {
                 $expectedMgmt = $this->clusters->managementRouteFor(DbRow::str($row, 'cluster_id'), $rowDatabase);
-                $expectedPort = $expectedMgmt['port'] ?? 5432;
-                if ((! is_int($expectedPort) && ! is_string($expectedPort))
-                    || $routeHost !== ($expectedMgmt['host'] ?? null)
-                    || (int) $routePort !== (int) $expectedPort
-                    || $route['database'] !== ($expectedMgmt['database'] ?? null)) {
+                if (! PostgresRoute::sameEndpoint($route, $expectedMgmt, matchDatabase: true)) {
                     throw new ResourceQuarantined('Recovery route does not match cluster management catalog.');
                 }
             }
@@ -244,8 +240,25 @@ final readonly class RecoveryOperator
     {
         return array_values(array_map(
             static fn (mixed $name): string => is_string($name) ? $name : throw new ResourceQuarantined('Invalid catalog database name.'),
-            $this->catalog->table('tenant_pg_resources')->orderBy('database_name')->pluck('database_name')->all(),
+            $this->catalog->table('tenant_pg_resources')->whereNotNull('database_name')->orderBy('database_name')->pluck('database_name')->all(),
         ));
+    }
+
+    private static function samePlan(RecoveryPlan $expected, RecoveryPlan $actual): bool
+    {
+        return $expected->intentDigest === $actual->intentDigest
+            && $expected->externalGeneration === $actual->externalGeneration
+            && $expected->steps === $actual->steps
+            && $expected->intent->kind === $actual->intent->kind
+            && $expected->intent->archiveRef->exportId === $actual->intent->archiveRef->exportId
+            && get_object_vars($expected->intent->archiveRef->operation) === get_object_vars($actual->intent->archiveRef->operation)
+            && $expected->intent->archiveHash === $actual->intent->archiveHash
+            && $expected->intent->targetResourceRef === $actual->intent->targetResourceRef
+            && $expected->intent->targetIncarnation === $actual->intent->targetIncarnation
+            && $expected->intent->targetClusterId === $actual->intent->targetClusterId
+            && $expected->intent->targetDatabase === $actual->intent->targetDatabase
+            && $expected->intent->purpose === $actual->intent->purpose
+            && get_object_vars($expected->archive) === get_object_vars($actual->archive);
     }
 
     /**

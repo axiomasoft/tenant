@@ -11,7 +11,6 @@ use Illuminate\Contracts\Foundation\Application;
 use Override;
 use Packman\Attributes\Spi;
 use Packman\Attributes\SpiKind;
-use Packman\Config\Exceptions\InvalidConfiguration;
 use Packman\Config\Laravel\ConfigSectionRegistration;
 use Packman\Errors\Laravel\ProblemDefinitions;
 use Packman\Extensions\Laravel\ExtensionFacetRegistrar;
@@ -24,10 +23,12 @@ use Tenant\Laravel\Codec\JsonContextCodec;
 use Tenant\Laravel\Configuration\TenantOptions;
 use Tenant\Laravel\Diagnostics\TenantDoctorCheck;
 use Tenant\Laravel\Internal\Boundary\ProcessBoundary;
+use Tenant\Laravel\Internal\Configuration\BindingGuard;
 use Tenant\Laravel\Internal\Configuration\FrameworkConfig;
+use Tenant\Laravel\Internal\Configuration\TenantOptionsLoader;
+use Tenant\Laravel\Internal\Console\ConsoleCommandProbe;
 use Tenant\Laravel\Internal\Facilities\SessionGeneration;
 use Tenant\Laravel\Internal\Runtime\LaravelRuntimeFactory;
-use Tenant\Laravel\Laravel\ConsoleCommandProbe;
 use Tenant\Laravel\Laravel\TenantLaravelExtension;
 use Tenant\Laravel\Queue\QueueRegistry;
 use Tenant\Runtime\SafeTenantRuntime;
@@ -46,26 +47,17 @@ final class TenantRuntimeRegistrar implements PackageRegistrar
             throw new TenantFailure('exclusive_slot_conflict');
         }
 
-        $app->singleton(TenantOptions::class, static function (Container $app): TenantOptions {
-            $raw = FrameworkConfig::service($app, 'config', Repository::class)->get('tenant', []);
-
-            if (! is_array($raw)) {
-                throw new TenantFailure('facility_configuration', [InvalidConfiguration::forMessage('tenant: configuration must be an array.')]);
-            }
-
-            try {
-                return TenantOptions::fromArray($raw, 'tenant');
-            } catch (InvalidConfiguration $exception) {
-                throw new TenantFailure('facility_configuration', [$exception]);
-            }
-        });
+        $app->singleton(TenantOptions::class, static fn (Container $app): TenantOptions => TenantOptionsLoader::load(
+            FrameworkConfig::service($app, 'config', Repository::class),
+        ));
 
         ConfigSectionRegistration::own($app, 'tenant', static function (array $section): void {
             TenantOptions::fromArray($section, 'tenant');
         });
 
+        $coreManifest = dirname(__DIR__, 3).'/core/composer.json';
         $tenantManifest = ExtensionFacetRegistrar::discoverComposerManifest(TenantProblemDefinitions::class)
-            ?? dirname(__DIR__, 3).'/tenant/composer.json';
+            ?? (is_file($coreManifest) ? $coreManifest : dirname(__DIR__, 3).'/tenant/composer.json');
         ProblemDefinitions::register($app, $tenantManifest, TenantProblemDefinitions::class);
 
         $app->singleton(SessionGeneration::class, static fn (Container $app): SessionGeneration => new SessionGeneration(
@@ -125,27 +117,7 @@ final class TenantRuntimeRegistrar implements PackageRegistrar
         $runtime = FrameworkConfig::service($app, TenantRuntime::class, TenantRuntime::class);
         $owner = FrameworkConfig::service($app, SafeTenantRuntime::class, SafeTenantRuntime::class);
 
-        $this->protectBinding($app, SafeTenantRuntime::class, $owner);
-        $this->protectBinding($app, TenantRuntime::class, $runtime);
-    }
-
-    private function protectBinding(Application $app, string $name, object $owner): void
-    {
-        if ($app instanceof Container) {
-            $this->watchRebind($app, $name, $owner);
-        }
-    }
-
-    private function watchRebind(Container $container, string $name, object $owner): void
-    {
-        $container->rebinding($name, static function (Container $current, mixed $replacement) use ($name, $owner): void {
-            if ($replacement === $owner) {
-                return;
-            }
-
-            $current->instance($name, $owner);
-
-            throw new TenantFailure('composition_frozen');
-        });
+        BindingGuard::freeze($app, SafeTenantRuntime::class, $owner);
+        BindingGuard::freeze($app, TenantRuntime::class, $runtime);
     }
 }

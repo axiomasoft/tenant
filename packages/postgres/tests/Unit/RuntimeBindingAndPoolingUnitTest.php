@@ -18,6 +18,7 @@ use Tenant\Data\Verification\BindingVerificationInput;
 use Tenant\Data\Verification\VerifiedBinding;
 use Tenant\Exceptions\Verification\BindingMismatch;
 use Tenant\Postgres\Admission;
+use Tenant\Postgres\ArchiveManifest;
 use Tenant\Postgres\Contracts\Lifecycle\RecoveryAnchor;
 use Tenant\Postgres\Contracts\Provisioning\ResourceBindings;
 use Tenant\Postgres\Data\Binding\ClusterRoute;
@@ -31,17 +32,23 @@ use Tenant\Postgres\Enums\OperationStatus;
 use Tenant\Postgres\Exceptions\OperationUnknown;
 use Tenant\Postgres\Exceptions\Provisioning\TemplateIntegrityException;
 use Tenant\Postgres\Exceptions\ResourceQuarantined;
+use Tenant\Postgres\ExportRef;
 use Tenant\Postgres\Internal\Binding\PostgresBindingVerifier;
+use Tenant\Postgres\Internal\Claim\ProvisionJournal;
+use Tenant\Postgres\Internal\Crypto\Base64Url;
+use Tenant\Postgres\Internal\Database\PostgresRoute;
 use Tenant\Postgres\Internal\Database\SchemaCatalogueSerializer;
 use Tenant\Postgres\Internal\Database\TemplateClonePostgreSQLManager;
 use Tenant\Postgres\Internal\Database\TemplateIntegrityLock;
 use Tenant\Postgres\Internal\Database\TemplateIntegrityVerifier;
+use Tenant\Postgres\Internal\Lifecycle\CatalogPayloadDecoder;
 use Tenant\Postgres\Internal\Lifecycle\LifecycleJournal;
 use Tenant\Postgres\OperationKey;
 use Tenant\Postgres\OperationReceipt;
 use Tenant\Postgres\OperationRef;
 use Tenant\Postgres\PhysicalAccessFactory;
 use Tenant\Postgres\PostgresFactory;
+use Tenant\Postgres\RecoveryOperator;
 use Tenant\Postgres\RuntimePostgresBindingVerifier;
 
 it('preserves BindingVerifier::verify(BindingVerificationInput) and separates Runtime vs Management verifiers', function (): void {
@@ -994,4 +1001,123 @@ it('never executes raw SET search_path TO public in management paths', function 
         expect($content)->not->toContain('SET search_path TO public')
             ->and($content)->toContain('SchemaSearchPath::default()->apply(');
     }
+});
+
+it('merges validated non-persistent PDO options into PhysicalAccessFactory routes while rejecting persistent PDO', function (): void {
+    $factory = new PhysicalAccessFactory;
+    $route = [
+        'driver' => 'pgsql',
+        'host' => '127.0.0.1',
+        'port' => 5432,
+        'database' => 'acc_demo',
+        'username' => 'tenant_rt',
+        'password' => 'secret',
+        'options' => [
+            PDO::ATTR_EMULATE_PREPARES => false,
+            PDO::ATTR_TIMEOUT => 3,
+        ],
+    ];
+
+    $access = $factory->fromRoute($route, [
+        'options' => [
+            PDO::ATTR_TIMEOUT => 10,
+            PDO::ATTR_STRINGIFY_FETCHES => false,
+        ],
+    ]);
+
+    expect($access->route['options'])->toBe([
+        PDO::ATTR_EMULATE_PREPARES => false,
+        PDO::ATTR_TIMEOUT => 10,
+        PDO::ATTR_STRINGIFY_FETCHES => false,
+        PDO::ATTR_PERSISTENT => false,
+    ]);
+
+    expect(static fn (): PhysicalAccess => $factory->fromRoute($route, [
+        'options' => [PDO::ATTR_PERSISTENT => true],
+    ]))->toThrow(InvalidArgumentException::class, 'non-persistent');
+});
+
+it('unifies endpoint comparison, base64url coding, and catalog payload decoding', function (): void {
+    $left = ['host' => 'db.internal', 'port' => 5432, 'database' => 'central', 'username' => 'mgmt'];
+    $right = ['host' => 'db.internal', 'port' => '5432', 'database' => 'postgres', 'username' => 'mgmt'];
+
+    expect(PostgresRoute::sameEndpoint($left, $right))->toBeTrue()
+        ->and(PostgresRoute::sameEndpoint($left, $right, matchDatabase: true))->toBeFalse()
+        ->and(PostgresRoute::sameEndpoint($left, [...$right, 'database' => 'central'], matchDatabase: true, matchUsername: true))->toBeTrue()
+        ->and(PostgresRoute::sameEndpoint($left, [...$left, 'port' => 6432]))->toBeFalse();
+
+    $encoded = Base64Url::encode("\x00\xff\xfehello");
+    expect(Base64Url::decode($encoded))->toBe("\x00\xff\xfehello")
+        ->and(static fn (): string => Base64Url::decode('***invalid***'))
+        ->toThrow(TemplateIntegrityException::class);
+
+    $manifest = new ArchiveManifest(
+        '11111111-1111-4111-8111-111111111111',
+        'op:1',
+        'pg:1',
+        'inc:1',
+        'rev:1',
+        'gen:1',
+        'archive:local',
+        str_repeat('a', 64),
+        42,
+    );
+    expect(CatalogPayloadDecoder::manifest(json_encode(get_object_vars($manifest), JSON_THROW_ON_ERROR)))
+        ->toEqual($manifest);
+
+    $exportRef = new ExportRef(
+        '11111111-1111-4111-8111-111111111111',
+        new OperationRef('acct', 'op:1', 'pg:1', 'inc:1'),
+    );
+    $encodedRef = json_encode(['exportId' => $exportRef->exportId, 'operation' => get_object_vars($exportRef->operation)], JSON_THROW_ON_ERROR);
+    expect(CatalogPayloadDecoder::exportRef($encodedRef))->toEqual($exportRef);
+});
+
+it('increments receipt_version monotonically in ProvisionJournal::markUnknown and skips null database_name in RecoveryOperator', function (): void {
+    $pdo = new PDO('sqlite::memory:');
+    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $connection = new SQLiteConnection($pdo, ':memory:');
+    $connection->getSchemaBuilder()->create('tenant_pg_provision_attempts', static function (Blueprint $table): void {
+        $table->string('id')->primary();
+        $table->string('status');
+        $table->integer('attempt_generation');
+        $table->integer('receipt_version');
+    });
+    $connection->getSchemaBuilder()->create('tenant_pg_resources', static function (Blueprint $table): void {
+        $table->string('id')->primary();
+        $table->string('database_name')->nullable();
+    });
+
+    $connection->table('tenant_pg_provision_attempts')->insert([
+        'id' => 'att-1',
+        'status' => OperationStatus::Running->value,
+        'attempt_generation' => 1,
+        'receipt_version' => 4,
+    ]);
+    $connection->table('tenant_pg_resources')->insert([
+        ['id' => 'r1', 'database_name' => null],
+        ['id' => 'r2', 'database_name' => 'acc_alpha'],
+        ['id' => 'r3', 'database_name' => 'acc_beta'],
+    ]);
+
+    $journal = new ReflectionClass(ProvisionJournal::class)->newInstanceWithoutConstructor();
+    new ReflectionProperty($journal, 'connection')->setValue($journal, $connection);
+    $markUnknown = new ReflectionMethod($journal, 'markUnknown');
+
+    // Simulate execute() failure after a concurrent cancel already bumped receipt_version to 4.
+    $markUnknown->invoke($journal, 'att-1', 1);
+    $afterExecuteFailure = $connection->table('tenant_pg_provision_attempts')->where('id', 'att-1')->first();
+    expect($afterExecuteFailure->status)->toBe(OperationStatus::Unknown->value)
+        ->and((int) $afterExecuteFailure->receipt_version)->toBe(5);
+
+    // Simulate reconcile() keeping Unknown: receipt_version must still increment monotonically.
+    $markUnknown->invoke($journal, 'att-1', null);
+    $afterReconcileFailure = $connection->table('tenant_pg_provision_attempts')->where('id', 'att-1')->first();
+    expect($afterReconcileFailure->status)->toBe(OperationStatus::Unknown->value)
+        ->and((int) $afterReconcileFailure->receipt_version)->toBe(6);
+
+    $operator = new ReflectionClass(RecoveryOperator::class)->newInstanceWithoutConstructor();
+    new ReflectionProperty($operator, 'catalog')->setValue($operator, $connection);
+    $names = new ReflectionMethod($operator, 'catalogDatabaseNames')->invoke($operator);
+    expect($names)->toBe(['acc_alpha', 'acc_beta']);
 });

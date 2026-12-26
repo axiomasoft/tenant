@@ -7,18 +7,15 @@ namespace Tenant\Postgres\Data\Binding;
 use InvalidArgumentException;
 use Packman\Attributes\Api;
 use Tenant\Postgres\Exceptions\Provisioning\TemplateIntegrityException;
+use Tenant\Postgres\Internal\Crypto\Base64Url;
 use Tenant\Postgres\Internal\Database\PostgresRoute;
 
-use function base64_decode;
-use function base64_encode;
 use function is_int;
 use function is_string;
 use function json_encode;
 use function ksort;
-use function rtrim;
 use function sodium_crypto_sign_detached;
 use function sodium_crypto_sign_verify_detached;
-use function strtr;
 use function time;
 
 use const JSON_THROW_ON_ERROR;
@@ -89,7 +86,7 @@ final readonly class SignedRouteDescriptor
             throw new InvalidArgumentException('Signing key must be non-empty.');
         }
 
-        $secretKey = self::decodeBase64Url($secretKeyBase64Url);
+        $secretKey = Base64Url::decode($secretKeyBase64Url, 'Invalid base64url encoding in signed route descriptor.');
         if (strlen($secretKey) !== SODIUM_CRYPTO_SIGN_SECRETKEYBYTES) {
             throw new InvalidArgumentException('Invalid Ed25519 secret key length.');
         }
@@ -107,7 +104,7 @@ final readonly class SignedRouteDescriptor
             $expiresAt,
         );
         $rawSignature = sodium_crypto_sign_detached(self::DOMAIN_PREFIX.$payload, $secretKey);
-        $signature = rtrim(strtr(base64_encode($rawSignature), '+/', '-_'), '=');
+        $signature = Base64Url::encode($rawSignature);
 
         return new self(
             resourceRef: $resourceRef,
@@ -196,8 +193,8 @@ final readonly class SignedRouteDescriptor
             throw new TemplateIntegrityException('The signed route descriptor key is not trusted.');
         }
 
-        $publicKey = self::decodeBase64Url($encodedKey);
-        $signature = self::decodeBase64Url($this->signature);
+        $publicKey = Base64Url::decode($encodedKey, 'Invalid base64url encoding in signed route descriptor.');
+        $signature = Base64Url::decode($this->signature, 'Invalid base64url encoding in signed route descriptor.');
         if (strlen($publicKey) !== SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES || strlen($signature) !== SODIUM_CRYPTO_SIGN_BYTES) {
             throw new TemplateIntegrityException('The signed route descriptor has malformed cryptographic bytes.');
         }
@@ -289,16 +286,5 @@ final readonly class SignedRouteDescriptor
         ksort($fields, SORT_STRING);
 
         return json_encode($fields, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-    }
-
-    /** @return non-empty-string */
-    private static function decodeBase64Url(string $value): string
-    {
-        $decoded = base64_decode(strtr($value, '-_', '+/'), strict: true);
-        if ($decoded === false || $decoded === '') {
-            throw new TemplateIntegrityException('Invalid base64url encoding in signed route descriptor.');
-        }
-
-        return $decoded;
     }
 }

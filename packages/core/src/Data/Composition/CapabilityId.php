@@ -6,13 +6,14 @@ namespace Tenant\Data\Composition;
 
 use InvalidArgumentException;
 use Packman\Attributes\Api;
+use Tenant\Internal\Validation\Validate;
 
 #[Api(since: '1.0')]
 final readonly class CapabilityId
 {
     public function __construct(public string $id)
     {
-        if (strlen($id) > 128 || preg_match('/^[a-z][a-z0-9._-]*:[a-z][a-z0-9._\/-]*$/D', $id) !== 1) {
+        if (! Validate::isQualifiedId($id)) {
             throw new InvalidArgumentException('Invalid capability');
         }
     }

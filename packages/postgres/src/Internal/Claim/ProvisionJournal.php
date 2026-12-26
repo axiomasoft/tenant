@@ -23,6 +23,7 @@ use Tenant\Postgres\Internal\Database\PostgresIdentifier;
 use Tenant\Postgres\Internal\Database\ResourceStatus;
 use Tenant\Postgres\Internal\Database\TemplateClonePostgreSQLManager;
 use Tenant\Postgres\Internal\Database\TemplateIntegrityVerifier;
+use Tenant\Postgres\Internal\Lifecycle\OperationReceiptMapper;
 use Tenant\Postgres\Internal\Recovery\AnchorHistory;
 use Tenant\Postgres\Internal\Recovery\PhysicalFence;
 use Tenant\Postgres\OperationKey;
@@ -127,7 +128,7 @@ final readonly class ProvisionJournal
             } catch (Throwable $failure) {
                 // If the connection disappeared, a running row itself means unknown.
                 try {
-                    $this->connection->table('tenant_pg_provision_attempts')->where('id', $id)->where('status', OperationStatus::Running->value)->where('attempt_generation', 1)->update(['status' => OperationStatus::Unknown->value, 'receipt_version' => 3]);
+                    $this->markUnknown($id, expectedAttemptGeneration: 1);
                 } catch (Throwable) {
                 }
                 throw $failure;
@@ -214,7 +215,7 @@ final readonly class ProvisionJournal
                 ($this->verifyBinding)($this->snapshot($r));
                 $fence();
             } catch (Throwable) {
-                $this->connection->table('tenant_pg_provision_attempts')->where('id', $id)->whereIn('status', [OperationStatus::Running->value, OperationStatus::Unknown->value])->update(['status' => OperationStatus::Unknown->value]);
+                $this->markUnknown($id);
 
                 return $this->receipt($this->find($id));
             }
@@ -230,6 +231,33 @@ final readonly class ProvisionJournal
             });
 
             return $this->receipt($this->find($id));
+        });
+    }
+
+    private function markUnknown(string $id, ?int $expectedAttemptGeneration = null): void
+    {
+        $this->connection->transaction(function () use ($id, $expectedAttemptGeneration): void {
+            $current = $this->connection->table('tenant_pg_provision_attempts')
+                ->where('id', $id)
+                ->lockForUpdate()
+                ->first();
+            if ($current === null) {
+                return;
+            }
+            $status = DbRow::str($current, 'status');
+            if ($expectedAttemptGeneration !== null) {
+                if ($status !== OperationStatus::Running->value || DbRow::int($current, 'attempt_generation') !== $expectedAttemptGeneration) {
+                    return;
+                }
+            } elseif (! in_array($status, [OperationStatus::Running->value, OperationStatus::Unknown->value], true)) {
+                return;
+            }
+            $this->connection->table('tenant_pg_provision_attempts')
+                ->where('id', $id)
+                ->update([
+                    'status' => OperationStatus::Unknown->value,
+                    'receipt_version' => DbRow::int($current, 'receipt_version') + 1,
+                ]);
         });
     }
 
@@ -298,17 +326,6 @@ final readonly class ProvisionJournal
 
     private function receipt(object $r): OperationReceipt
     {
-        return new OperationReceipt(
-            DbRow::str($r, 'id'),
-            DbRow::str($r, 'intent_digest'),
-            DbRow::str($r, 'resource_ref'),
-            DbRow::str($r, 'incarnation'),
-            DbRow::int($r, 'attempt_generation'),
-            OperationStatus::from(DbRow::str($r, 'status')),
-            DbRow::int($r, 'receipt_version'),
-            ObservedEffect::from(DbRow::str($r, 'observed_effect')),
-            DbRow::bool($r, 'cancel_requested'),
-            new OperationKey(DbRow::str($r, 'key_namespace'), DbRow::str($r, 'operation_key')),
-        );
+        return OperationReceiptMapper::fromProvisionRow($r);
     }
 }
