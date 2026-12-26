@@ -40,7 +40,7 @@ final readonly class FrameRestorer
         } catch (Throwable $failure) {
             $failures[] = $failure;
         }
-        $restore = new RestorePhaseContext($resolved->context ?? $frame->previous, $resolved->facets ?? new FacetBindings([]), $failures === []);
+        $restore = new RestorePhaseContext($resolved->context ?? $frame->previous, $resolved->facets ?? self::emptyFacets(), $failures === []);
         try {
             foreach (array_reverse($frame->started) as [$facility, $state]) {
                 try {
@@ -60,11 +60,13 @@ final readonly class FrameRestorer
         if ($previous !== null && $resolved !== null) {
             try {
                 $this->selections->verifyBinding($previous->selection, $resolved);
-                $phase = new ActivationPhaseContext($resolved->context, $resolved->facets);
-                try {
-                    $this->selections->validateExtensions($previous->selection, $phase, $previous->purpose);
-                } finally {
-                    $phase->close();
+                if ($previous->selection->extensions !== []) {
+                    $phase = new ActivationPhaseContext($resolved->context, $resolved->facets);
+                    try {
+                        $this->selections->validateExtensions($previous->selection, $phase, $previous->purpose);
+                    } finally {
+                        $phase->close();
+                    }
                 }
             } catch (Throwable $failure) {
                 $failures[] = $failure;
@@ -72,5 +74,13 @@ final readonly class FrameRestorer
         }
 
         return new RestoreOutcome($resolved, $failures);
+    }
+
+    private static function emptyFacets(): FacetBindings
+    {
+        /** @var ?FacetBindings $empty */
+        static $empty = null;
+
+        return $empty ??= new FacetBindings([]);
     }
 }

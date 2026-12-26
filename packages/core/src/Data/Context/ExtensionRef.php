@@ -7,7 +7,6 @@ namespace Tenant\Data\Context;
 use InvalidArgumentException;
 use Packman\Attributes\Api;
 use Tenant\Data\Composition\CapabilityId;
-use Tenant\Internal\Validation\ArraySnapshot;
 use Tenant\Internal\Validation\Validate;
 
 #[Api(since: '1.0')]
@@ -23,7 +22,6 @@ final readonly class ExtensionRef
         if ($version < 1 || $version > 2147483647 || count($refs) < 1 || count($refs) > 16) {
             throw new InvalidArgumentException('Invalid extension');
         }
-        Validate::refs($refs);
-        $this->refs = ArraySnapshot::copy($refs);
+        $this->refs = Validate::refs($refs);
     }
 }

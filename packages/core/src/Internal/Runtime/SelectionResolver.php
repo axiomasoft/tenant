@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tenant\Internal\Runtime;
 
+use InvalidArgumentException;
 use OutOfBoundsException;
 use Packman\Attributes\Internal;
 use Tenant\Composition\CompiledComposition;
@@ -37,31 +38,113 @@ use Tenant\Internal\Validation\Validate;
 #[Internal]
 final readonly class SelectionResolver
 {
-    public function __construct(private ContextResolver $resolver, private CompiledComposition $composition) {}
+    /**
+     * @var array<string, array{
+     *     version: ?int,
+     *     modes: array<string, true>,
+     *     hasBindingCapability: bool,
+     *     bindingCapability: ?CapabilityId,
+     *     rawBindingCapability: ?string,
+     * }>
+     */
+    private array $profiles;
+
+    private ?BindingVerifier $bindingVerifier;
+
+    private bool $hasInvalidVerifier;
+
+    /** @var array<string, array<int, ExtensionDecoder>> */
+    private array $extensionDecoders;
+
+    public function __construct(private ContextResolver $resolver, CompiledComposition $composition)
+    {
+        $rawVerifier = $composition->services[ServiceSlots::BINDING_DEFAULT] ?? null;
+        $this->bindingVerifier = $rawVerifier instanceof BindingVerifier ? $rawVerifier : null;
+        $this->hasInvalidVerifier = $rawVerifier !== null && ! $rawVerifier instanceof BindingVerifier;
+
+        $profiles = [];
+        foreach ($composition->profiles as $profileId => $profile) {
+            if (! is_array($profile)) {
+                continue;
+            }
+            $modes = [];
+            if (is_array($profile['modes'] ?? null)) {
+                foreach ($profile['modes'] as $mode) {
+                    if (is_string($mode)) {
+                        $modes[$mode] = true;
+                    }
+                }
+            }
+            $rawCapability = $profile['bindingCapability'] ?? null;
+            $hasBindingCapability = $rawCapability !== null;
+            $bindingCapability = null;
+            $rawBindingCapability = null;
+            if (is_string($rawCapability)) {
+                try {
+                    $bindingCapability = new CapabilityId($rawCapability);
+                } catch (InvalidArgumentException) {
+                    $rawBindingCapability = $rawCapability;
+                }
+            }
+            $profiles[$profileId] = [
+                'version' => is_int($profile['version'] ?? null) ? $profile['version'] : null,
+                'modes' => $modes,
+                'hasBindingCapability' => $hasBindingCapability,
+                'bindingCapability' => $bindingCapability,
+                'rawBindingCapability' => $rawBindingCapability,
+            ];
+        }
+        $this->profiles = $profiles;
+
+        $prefixLength = strlen(ServiceSlots::EXTENSION_PREFIX);
+        $decoders = [];
+        foreach ($composition->services as $slot => $service) {
+            if (! $service instanceof ExtensionDecoder || ! str_starts_with($slot, ServiceSlots::EXTENSION_PREFIX)) {
+                continue;
+            }
+            $tail = substr($slot, $prefixLength);
+            $slash = strrpos($tail, '/');
+            if ($slash === false) {
+                continue;
+            }
+            $type = substr($tail, 0, $slash);
+            $versionRaw = substr($tail, $slash + 1);
+            if ($type === '' || $versionRaw === '' || ! ctype_digit($versionRaw) || $versionRaw[0] === '0') {
+                continue;
+            }
+            $version = (int) $versionRaw;
+            if ((string) $version !== $versionRaw) {
+                continue;
+            }
+            $decoders[$type][$version] = $service;
+        }
+        $this->extensionDecoders = $decoders;
+    }
 
     public function resolve(Selection $selection, Purpose $purpose): ResolvedIsolation
     {
-        $profile = $this->composition->profiles[$selection->expectedProfile->id] ?? null;
-        if (! is_array($profile) || ($profile['version'] ?? null) !== $selection->expectedProfile->version || ! is_array($profile['modes'] ?? null) || ! in_array($selection->mode->value, $profile['modes'], true)) {
+        $profile = $this->profiles[$selection->expectedProfile->id] ?? null;
+        if ($profile === null || $profile['version'] !== $selection->expectedProfile->version || ! isset($profile['modes'][$selection->mode->value])) {
             throw new UnsupportedProfile;
         }
-        $bindingCapability = $profile['bindingCapability'] ?? null;
-        $verifier = $this->composition->services[ServiceSlots::BINDING_DEFAULT] ?? null;
-        if ($bindingCapability !== null && (! is_string($bindingCapability) || ! $verifier instanceof BindingVerifier)) {
+        $hasBindingCapability = $profile['hasBindingCapability'];
+        $hasStringCapability = $profile['bindingCapability'] !== null || $profile['rawBindingCapability'] !== null;
+        if ($hasBindingCapability && (! $hasStringCapability || $this->bindingVerifier === null)) {
             throw new TenantFailure('unsupported_capability');
         }
-        if ($selection->mode !== IsolationMode::Central && (($bindingCapability === null) !== ($verifier === null) || ($verifier !== null && ! $verifier instanceof BindingVerifier))) {
+        if ($selection->mode !== IsolationMode::Central && ($this->hasInvalidVerifier || $hasBindingCapability !== ($this->bindingVerifier !== null))) {
             throw new TenantFailure('unsupported_capability');
         }
         foreach ($selection->extensions as $extension) {
-            if ($extension->required && ! ($this->composition->services[ServiceSlots::extension($extension->type, $extension->version)] ?? null) instanceof ExtensionDecoder) {
+            if ($extension->required && ! isset($this->extensionDecoders[$extension->type][$extension->version])) {
                 throw new UnsupportedExtension;
             }
         }
         $resolved = $this->resolver->resolve($selection, $purpose);
-        if ($selection->mode !== IsolationMode::Central && is_string($profile['bindingCapability'] ?? null)) {
+        if ($selection->mode !== IsolationMode::Central && $hasStringCapability) {
+            $capability = $profile['bindingCapability'] ?? new CapabilityId((string) $profile['rawBindingCapability']);
             try {
-                $resolved->facets->require(new CapabilityId($profile['bindingCapability']));
+                $resolved->facets->require($capability);
             } catch (OutOfBoundsException $failure) {
                 throw new TenantFailure('unsupported_capability', [$failure]);
             }
@@ -101,17 +184,19 @@ final readonly class SelectionResolver
         if ($selection->mode === IsolationMode::Central) {
             return;
         }
-        $profile = $this->composition->profiles[$selection->expectedProfile->id] ?? null;
-        $capability = is_array($profile) ? ($profile['bindingCapability'] ?? null) : null;
-        $verifier = $this->composition->services[ServiceSlots::BINDING_DEFAULT] ?? null;
-        if ($capability === null && $verifier === null) {
+        $profile = $this->profiles[$selection->expectedProfile->id] ?? null;
+        $hasBindingCapability = $profile !== null && $profile['hasBindingCapability'];
+        if (! $hasBindingCapability && $this->bindingVerifier === null && ! $this->hasInvalidVerifier) {
             return;
         } // Trusted synthetic no-IO resolver profile.
-        if (! is_string($capability) || ! $verifier instanceof BindingVerifier) {
+        $capability = $profile['bindingCapability'] ?? null;
+        $rawCapability = $profile['rawBindingCapability'] ?? null;
+        if (($capability === null && $rawCapability === null) || $this->bindingVerifier === null) {
             throw new TenantFailure('unsupported_capability');
         }
         $expected = $resolved->context->context->binding ?? throw new BindingMismatch;
-        $proof = $verifier->verify(new BindingVerificationInput($expected, $resolved->facets->require(new CapabilityId($capability))));
+        $capabilityId = $capability ?? new CapabilityId($rawCapability);
+        $proof = $this->bindingVerifier->verify(new BindingVerificationInput($expected, $resolved->facets->require($capabilityId)));
         if ($proof->expected->resourceRef !== $expected->resourceRef || $proof->expected->incarnation !== $expected->incarnation || $proof->expected->routeRevision !== $expected->routeRevision) {
             throw new BindingMismatch;
         }
@@ -119,9 +204,12 @@ final readonly class SelectionResolver
 
     public function validateExtensions(Selection $selection, PhaseContext $phase, Purpose $purpose): void
     {
+        if ($this->extensionDecoders === [] || $selection->extensions === []) {
+            return;
+        }
         foreach ($selection->extensions as $extension) {
-            $decoder = $this->composition->services[ServiceSlots::extension($extension->type, $extension->version)] ?? null;
-            if ($decoder instanceof ExtensionDecoder) {
+            $decoder = $this->extensionDecoders[$extension->type][$extension->version] ?? null;
+            if ($decoder !== null) {
                 $decoder->validate($extension, $phase, $purpose);
             }
         }

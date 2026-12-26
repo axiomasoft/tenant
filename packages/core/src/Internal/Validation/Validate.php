@@ -22,18 +22,25 @@ final class Validate
      */
     public static function sameExtensions(array $actual, array $expected): bool
     {
+        if ($actual === $expected) {
+            return true;
+        }
         if (count($actual) !== count($expected)) {
             return false;
         }
 
         $inOrder = true;
         foreach ($expected as $index => $reference) {
-            if ($actual[$index]->type !== $reference->type) {
+            $candidate = $actual[$index];
+            if ($candidate === $reference) {
+                continue;
+            }
+            if ($candidate->type !== $reference->type) {
                 $inOrder = false;
 
                 break;
             }
-            if (! self::sameExtension($actual[$index], $reference)) {
+            if (! self::sameExtension($candidate, $reference)) {
                 return false;
             }
         }
@@ -63,31 +70,48 @@ final class Validate
 
     private static function sameExtension(ExtensionRef $actual, ExtensionRef $expected): bool
     {
+        if ($actual === $expected) {
+            return true;
+        }
         if ($actual->type !== $expected->type || $actual->version !== $expected->version || $actual->required !== $expected->required) {
             return false;
         }
         $actualRefs = $actual->refs;
         $expectedRefs = $expected->refs;
-        // Maps have no insertion order semantics; opaque values never undergo numeric coercion.
-        ksort($actualRefs, SORT_STRING);
-        ksort($expectedRefs, SORT_STRING);
+        if ($actualRefs === $expectedRefs) {
+            return true;
+        }
+        if (count($actualRefs) !== count($expectedRefs)) {
+            return false;
+        }
 
-        return $actualRefs === $expectedRefs;
+        // Maps have no insertion order semantics; opaque values never undergo numeric coercion.
+        return array_all(
+            $expectedRefs,
+            static fn (string $value, int|string $key): bool => array_key_exists($key, $actualRefs) && $actualRefs[$key] === $value,
+        );
     }
 
-    /** @param array<mixed> $extensions */
-    public static function extensions(array $extensions): void
+    /**
+     * @param  array<mixed>  $extensions
+     * @return list<ExtensionRef>
+     */
+    public static function extensions(array $extensions): array
     {
         if (! array_is_list($extensions) || count($extensions) > 16) {
             throw new InvalidArgumentException('Invalid extensions');
         }
         $seen = [];
+        $detached = [];
         foreach ($extensions as $extension) {
             if (! $extension instanceof ExtensionRef || isset($seen[$extension->type])) {
                 throw new InvalidArgumentException('Invalid extension');
             }
             $seen[$extension->type] = true;
+            $detached[] = $extension;
         }
+
+        return $detached;
     }
 
     /**
@@ -96,12 +120,14 @@ final class Validate
      */
     public static function refs(array $refs): array
     {
+        $detached = [];
         foreach ($refs as $key => $value) {
             if (! is_string($key) || ! is_string($value) || strlen($key) > 48 || preg_match('/^[a-z][a-zA-Z0-9]*$/D', $key) !== 1 || $value === '' || strlen($value) > 128 || preg_match('//u', $value) !== 1 || preg_match('/[\x00-\x1f\x7f]/', $value) === 1) {
                 throw new InvalidArgumentException('Invalid extension reference');
             }
+            $detached[$key] = $value;
         }
 
-        return $refs;
+        return $detached;
     }
 }

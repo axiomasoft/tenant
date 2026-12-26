@@ -9,7 +9,6 @@ use LogicException;
 use Packman\Attributes\Api;
 use Tenant\Data\Verification\BindingExpectation;
 use Tenant\Enums\IsolationMode;
-use Tenant\Internal\Validation\ArraySnapshot;
 
 /**
  * Validated `tenant.context/1` envelope. The raw envelope stays available for codecs; the typed
@@ -245,6 +244,37 @@ final readonly class ContextReference
      */
     private static function snapshotEnvelope(array $envelope): array
     {
-        return ArraySnapshot::copy($envelope);
+        $snapshot = [];
+        foreach ($envelope as $key => $value) {
+            if ($key !== 'extensions') {
+                $snapshot[$key] = $value;
+
+                continue;
+            }
+            $extensions = [];
+            /** @var list<array<string, mixed>> $rawExtensions */
+            $rawExtensions = $value;
+            foreach ($rawExtensions as $extension) {
+                $copy = [];
+                foreach ($extension as $extKey => $extValue) {
+                    if ($extKey !== 'refs') {
+                        $copy[$extKey] = $extValue;
+
+                        continue;
+                    }
+                    $refs = [];
+                    /** @var array<string, string> $rawRefs */
+                    $rawRefs = $extValue;
+                    foreach ($rawRefs as $refKey => $refValue) {
+                        $refs[$refKey] = $refValue;
+                    }
+                    $copy['refs'] = $refs;
+                }
+                $extensions[] = $copy;
+            }
+            $snapshot['extensions'] = $extensions;
+        }
+
+        return $snapshot;
     }
 }
