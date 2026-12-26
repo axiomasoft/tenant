@@ -24,7 +24,14 @@ final readonly class ScopeSessionToResource
     public function handle(Request $request, Closure $next): Response
     {
         $context = $this->runtime->current()->context ?? throw new ScopeRequired;
-        $binding = [$context->identity->namespace, $context->binding->resourceRef, $context->binding->incarnation];
+        $binding = [
+            $context->identity->namespace,
+            $context->identity->id,
+            $context->mode->value,
+            $context->profile->id,
+            $context->binding->resourceRef,
+            $context->binding->incarnation,
+        ];
         $session = $request->session();
         $bound = $session->get(self::KEY);
         if ($bound === null) {
@@ -32,7 +39,9 @@ final readonly class ScopeSessionToResource
             $session->regenerateToken();
             $session->put(self::KEY, $binding);
         } elseif ($bound !== $binding) {
-            $session->invalidate();
+            $session->flush();
+            $session->migrate(destroy: false);
+            $session->regenerateToken();
             throw new HttpException(403);
         }
 

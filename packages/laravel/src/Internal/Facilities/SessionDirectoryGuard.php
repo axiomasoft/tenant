@@ -20,6 +20,9 @@ final class SessionDirectoryGuard
             throw new RuntimeException('session directory unavailable');
         }
         clearstatcache(true, $root);
+        if (is_link($root)) {
+            throw new RuntimeException('Storage roots must not contain symbolic links.');
+        }
         $mode = fileperms($root);
         if ((! is_int($mode) || ($mode & 07777) !== 0700) && ! chmod($root, 0700)) {
             throw new RuntimeException('session directory permissions unavailable');

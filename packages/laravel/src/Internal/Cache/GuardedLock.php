@@ -57,4 +57,14 @@ final readonly class GuardedLock implements Lock
         $this->guard->check();
         $this->lock->forceRelease();
     }
+
+    public function betweenBlockedAttemptsSleepFor(int $milliseconds): static
+    {
+        $this->guard->check();
+        if (method_exists($this->lock, 'betweenBlockedAttemptsSleepFor')) {
+            $this->lock->betweenBlockedAttemptsSleepFor($milliseconds);
+        }
+
+        return $this;
+    }
 }

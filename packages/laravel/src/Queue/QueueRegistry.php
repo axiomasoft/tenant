@@ -241,6 +241,10 @@ final readonly class QueueRegistry
     /** @param array<string, scalar|null> $data */
     public function handle(string $handler, array $data, Job $job): void
     {
+        if (! isset($this->handlers[$handler])) {
+            throw new TenantFailure('denied');
+        }
+
         ($this->handlers[$handler]['handle'])($data, $job);
     }
 

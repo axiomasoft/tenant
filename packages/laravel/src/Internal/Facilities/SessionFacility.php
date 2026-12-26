@@ -168,8 +168,15 @@ final readonly class SessionFacility implements Facility
 
     public function verify(RestoreContext $context, FrameState $state): void
     {
-        if ($state->get('captured') === true && $this->config->get('session') !== $state->get('config')) {
+        if ($state->get('captured') !== true) {
+            return;
+        }
+        if ($this->config->get('session') !== $state->get('config')) {
             throw new RuntimeException('session restore mismatch');
+        }
+        $name = $this->config->get('session.store');
+        if (is_string($name) && $state->get('cache') !== null && $this->config->get('cache.stores.'.$name) !== $state->get('cache')) {
+            throw new RuntimeException('session cache restore mismatch');
         }
     }
 }

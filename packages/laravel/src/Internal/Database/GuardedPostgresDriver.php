@@ -46,12 +46,18 @@ final readonly class GuardedPostgresDriver
         $effectiveConfig = $config;
         $effectiveConfig['options'] = $pdoOptions;
 
+        $generation = $this->owner->generation();
+        $connector = fn (): PDO => $this->connect($effectiveConfig);
+        GuardedConnection::registerTrustedHandle($connector, $this->owner, $generation);
+
         return new GuardedConnection(
-            fn (): PDO => $this->connect($effectiveConfig),
+            $connector,
             $database,
             $prefix,
             $effectiveConfig,
             $guard,
+            $this->owner,
+            $generation,
         );
     }
 
@@ -59,6 +65,7 @@ final readonly class GuardedPostgresDriver
     private function connect(array $effectiveConfig): PDO
     {
         DatabaseRoutePolicy::assertNoForbiddenConnectionKeys($effectiveConfig);
+        DatabaseRoutePolicy::assertSafeConfigValues($effectiveConfig, asTenantFailure: true);
 
         $descriptor = LaravelRuntimeFactory::descriptor($this->app);
         if (! $descriptor instanceof ResourceDescriptor) {
@@ -79,10 +86,12 @@ final readonly class GuardedPostgresDriver
         ]);
 
         try {
-            if ($pdo->getAttribute(PDO::ATTR_PERSISTENT) !== false) {
+            if ($pdo->getAttribute(PDO::ATTR_PERSISTENT) !== false
+                || $pdo->getAttribute(PDO::ATTR_ERRMODE) !== PDO::ERRMODE_EXCEPTION) {
                 throw new TenantFailure('facility_configuration');
             }
             $verifier->verifyConnection($input, $pdo);
+            GuardedConnection::registerTrustedHandle($pdo, $this->owner, $this->owner->generation());
         } catch (Throwable $failure) {
             $pdo = null;
             throw $failure;

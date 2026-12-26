@@ -28,6 +28,7 @@ use Tenant\Laravel\Http\ScopeSessionToResource;
 use Tenant\Laravel\Internal\Cache\GuardedCacheDriver;
 use Tenant\Laravel\Internal\Configuration\FrameworkConfig;
 use Tenant\Laravel\Internal\Console\ConsoleCommandProbe;
+use Tenant\Laravel\Internal\Database\DatabaseRoutePolicy;
 use Tenant\Laravel\Internal\Database\GuardedPostgresDriver;
 use Tenant\Laravel\Internal\Facilities\GuardedSessionHandler;
 use Tenant\Laravel\Internal\Facilities\NativeSessionHandlerFactory;
@@ -81,7 +82,7 @@ final class TenantFacilitiesRegistrar implements PackageRegistrar
         if ($options->facilities->database) {
             $config->set('database.connections.tenant', ['driver' => 'tenant-guarded-pgsql']);
             $databases = FrameworkConfig::service($app, 'db', DatabaseManager::class);
-            $databases->purge('tenant');
+            DatabaseRoutePolicy::purgeTenantConnections($databases);
             $databases->setDefaultConnection('tenant');
         }
 
