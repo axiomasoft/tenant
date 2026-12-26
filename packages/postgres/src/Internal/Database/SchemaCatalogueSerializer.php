@@ -6,15 +6,11 @@ namespace Tenant\Postgres\Internal\Database;
 
 use Illuminate\Database\Connection;
 use Packman\Attributes\Internal;
+use Tenant\Postgres\Internal\Claim\CanonicalIntent;
 
 use function array_map;
 use function array_values;
 use function hash;
-use function json_encode;
-use function ksort;
-
-use const JSON_THROW_ON_ERROR;
-use const SORT_STRING;
 
 /**
  * Stable, read-only projection of the supported PostgreSQL schema surface.
@@ -87,7 +83,7 @@ final class SchemaCatalogueSerializer
     /** @param array<string, mixed> $catalogue */
     public function encode(array $catalogue): string
     {
-        return json_encode($this->sortRecursively($catalogue), JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        return CanonicalIntent::encode($catalogue);
     }
 
     /** @return list<array<string, mixed>> */
@@ -177,20 +173,5 @@ final class SchemaCatalogueSerializer
             SQL,
             bindings: [$schema, $table],
         )));
-    }
-
-    private function sortRecursively(mixed $value): mixed
-    {
-        if (! is_array($value)) {
-            return $value;
-        }
-
-        if (array_is_list($value)) {
-            return array_map($this->sortRecursively(...), $value);
-        }
-
-        ksort($value, SORT_STRING);
-
-        return array_map($this->sortRecursively(...), $value);
     }
 }

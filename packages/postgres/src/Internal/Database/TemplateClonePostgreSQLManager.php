@@ -5,9 +5,7 @@ declare(strict_types=1);
 namespace Tenant\Postgres\Internal\Database;
 
 use Closure;
-use Illuminate\Container\Container;
 use Illuminate\Database\Connection;
-use Illuminate\Database\Connectors\ConnectionFactory;
 use Packman\Attributes\Internal;
 use RuntimeException;
 use Tenant\Postgres\Data\Provisioning\ResourceSnapshot;
@@ -132,35 +130,13 @@ final readonly class TemplateClonePostgreSQLManager
             return $work($this->connection);
         }
 
-        $catalogConfig = DbRow::configMap($this->connection);
-        $route = PostgresRoute::withConnectionDefaults($this->managementRoute, $catalogConfig);
-        if (! PostgresRoute::isDirect($route)) {
-            throw new RuntimeException('Cluster clone management route must be direct.');
-        }
-
-        $routePort = $route['port'] ?? 5432;
-        $catalogPort = $catalogConfig['port'] ?? 5432;
-        if (($route['host'] ?? null) === ($catalogConfig['host'] ?? null)
-            && (is_int($routePort) || is_string($routePort))
-            && (is_int($catalogPort) || is_string($catalogPort))
-            && (int) $routePort === (int) $catalogPort
-            && ($route['database'] ?? null) === ($catalogConfig['database'] ?? null)
-            && ($route['username'] ?? null) === ($catalogConfig['username'] ?? null)) {
-            return $work($this->connection);
-        }
-
-        $target = $this->targetConnectionFactory !== null
-            ? ($this->targetConnectionFactory)($route, 'tenant-pg-cluster-clone')
-            : new ConnectionFactory(new Container)->make($route, 'tenant-pg-cluster-clone');
-        try {
-            if ($target->transactionLevel() !== 0) {
-                throw new RuntimeException('Cluster clone must run outside a transaction.');
-            }
-
-            return $work($target);
-        } finally {
-            $target->disconnect();
-        }
+        return TargetConnectionRunner::run(
+            $this->connection,
+            $this->managementRoute,
+            'tenant-pg-cluster-clone',
+            $work,
+            connectionFactory: $this->targetConnectionFactory,
+        );
     }
 
     private function databaseExists(Connection $target, string $name): bool

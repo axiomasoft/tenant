@@ -65,8 +65,8 @@ final readonly class ClaimResource implements ProvisioningClaim
         $connection = $this->connection();
 
         $connection->select(
-            query: 'SELECT pg_advisory_xact_lock(CAST(? AS bigint))',
-            bindings: [$this->advisoryLockId($request->requestKey)],
+            query: 'SELECT pg_advisory_xact_lock(hashtextextended(?, 0))',
+            bindings: ["tenant:signup:v1:{$request->requestKey}"],
         );
 
         $bindings = $connection->table('tenant_pg_resources')
@@ -175,7 +175,7 @@ final readonly class ClaimResource implements ProvisioningClaim
             throw new ClaimConflict('The signup key is invalid.');
         }
 
-        if (! $this->isCanonicalUuid($request->clusterId) || ! $this->isCanonicalUuid($request->templateId)) {
+        if (! CanonicalIntent::uuid($request->clusterId) || ! CanonicalIntent::uuid($request->templateId)) {
             throw new ClaimConflict('The cluster and template identifiers must be canonical UUIDs.');
         }
 
@@ -194,24 +194,6 @@ final readonly class ClaimResource implements ProvisioningClaim
             || ($request->expectedManifestHash !== null && ! hash_equals($request->expectedManifestHash, $qualifiedTemplate->artifactDigest))) {
             throw new ClaimUnavailable('The template proof does not match the request.');
         }
-    }
-
-    private function advisoryLockId(string $requestKey): string
-    {
-        $bytes = substr(hash('sha256', "tenant:signup:v1:{$requestKey}", binary: true), 0, 8);
-
-        $unpacked = unpack('q', strrev($bytes));
-
-        if ($unpacked === false || ! is_int($unpacked[1] ?? null)) {
-            throw new ClaimUnavailable('The signup advisory lock could not be derived.');
-        }
-
-        return (string) $unpacked[1];
-    }
-
-    private function isCanonicalUuid(string $value): bool
-    {
-        return preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/D', $value) === 1;
     }
 
     private function isNamedSignupKeyViolation(QueryException $exception): bool

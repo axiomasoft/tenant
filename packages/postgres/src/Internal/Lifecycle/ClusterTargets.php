@@ -5,9 +5,7 @@ declare(strict_types=1);
 namespace Tenant\Postgres\Internal\Lifecycle;
 
 use Closure;
-use Illuminate\Container\Container;
 use Illuminate\Database\Connection;
-use Illuminate\Database\Connectors\ConnectionFactory;
 use Illuminate\Database\Connectors\PostgresConnector;
 use Packman\Attributes\Internal;
 use PDO;
@@ -16,7 +14,9 @@ use Tenant\Postgres\Data\Binding\ClusterRouteCatalog;
 use Tenant\Postgres\Exceptions\Claim\ClaimUnavailable;
 use Tenant\Postgres\Exceptions\ResourceQuarantined;
 use Tenant\Postgres\Internal\Database\DbRow;
+use Tenant\Postgres\Internal\Database\PostgresIdentifier;
 use Tenant\Postgres\Internal\Database\PostgresRoute;
+use Tenant\Postgres\Internal\Database\TargetConnectionRunner;
 use Tenant\Postgres\SchemaSearchPath;
 use Throwable;
 
@@ -126,38 +126,18 @@ final readonly class ClusterTargets
             return $work($this->catalog);
         }
 
-        $catalogConfig = DbRow::configMap($this->catalog);
-        $route = PostgresRoute::withConnectionDefaults($this->clusters->managementRouteFor($clusterId), $catalogConfig);
-        if (! PostgresRoute::isDirect($route)) {
-            throw new ClaimUnavailable('Cluster lifecycle management route must be direct.');
-        }
-
-        $routePort = $route['port'] ?? 5432;
-        $catalogPort = $catalogConfig['port'] ?? 5432;
-        if (($route['host'] ?? null) === ($catalogConfig['host'] ?? null)
-            && (is_int($routePort) || is_string($routePort))
-            && (is_int($catalogPort) || is_string($catalogPort))
-            && (int) $routePort === (int) $catalogPort
-            && ($route['database'] ?? null) === ($catalogConfig['database'] ?? null)
-            && ($route['username'] ?? null) === ($catalogConfig['username'] ?? null)) {
-            return $work($this->catalog);
-        }
-
-        $target = new ConnectionFactory(new Container)->make($route, 'tenant-pg-cluster-lifecycle');
-        try {
-            if ($target->transactionLevel() !== 0) {
-                throw new ClaimUnavailable('Cluster lifecycle operation must run outside a transaction.');
-            }
-
-            return $work($target);
-        } finally {
-            $target->disconnect();
-        }
+        return TargetConnectionRunner::run(
+            $this->catalog,
+            $this->clusters->managementRouteFor($clusterId),
+            'tenant-pg-cluster-lifecycle',
+            $work,
+            onInvalid: static fn (string $message): ClaimUnavailable => new ClaimUnavailable($message),
+        );
     }
 
     public function databaseOn(Connection $target, string $database): ?object
     {
-        if (preg_match('/^[A-Za-z0-9_]{1,63}$/D', $database) !== 1) {
+        if (! PostgresIdentifier::isValid($database)) {
             throw new ClaimUnavailable('Invalid physical identifier.');
         }
 

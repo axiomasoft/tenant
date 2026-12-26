@@ -9,9 +9,11 @@ use Packman\Attributes\Api;
 use RuntimeException;
 use Tenant\Postgres\Contracts\Lifecycle\ArchiveStore;
 use Tenant\Postgres\Exceptions\ArchiveUnverified;
+use Tenant\Postgres\Internal\Claim\CanonicalIntent;
 use Tenant\Postgres\Internal\Database\DbRow;
 use Tenant\Postgres\Internal\Database\PostgresIdentifier;
 use Tenant\Postgres\Internal\Database\PostgresRoute;
+use Tenant\Postgres\Internal\Lifecycle\CatalogPayloadDecoder;
 use Throwable;
 
 /** Archive store backed by native pg_dump/pg_restore with a durable manifest that is verified before every restore. */
@@ -150,12 +152,12 @@ final readonly class PgDumpArchiveStore implements ArchiveStore
 
     private function recoverManifest(string $exportId): ArchiveManifest
     {
-        return DbRow::manifest((string) file_get_contents($this->path($exportId).'.manifest'));
+        return CatalogPayloadDecoder::manifest((string) file_get_contents($this->path($exportId).'.manifest'));
     }
 
     private function path(string $exportId): string
     {
-        if (preg_match('/^[a-f0-9-]{36}$/D', $exportId) !== 1) {
+        if (! CanonicalIntent::uuid($exportId)) {
             throw new RuntimeException('Invalid original export ID.');
         }
 

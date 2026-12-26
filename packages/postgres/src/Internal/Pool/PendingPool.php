@@ -17,6 +17,7 @@ use Tenant\Postgres\Exceptions\Claim\ClaimUnavailable;
 use Tenant\Postgres\Internal\Claim\OperationKeys;
 use Tenant\Postgres\Internal\Claim\ProvisionJournal;
 use Tenant\Postgres\Internal\Database\DbRow;
+use Tenant\Postgres\Internal\Database\PostgresIdentifier;
 use Tenant\Postgres\Internal\Database\ResourceStatus;
 use Tenant\Postgres\Internal\Database\TemplateClonePostgreSQLManager;
 use Tenant\Postgres\Internal\Database\TemplateIntegrityVerifier;
@@ -86,7 +87,7 @@ final readonly class PendingPool
             $templateDb = DbRow::str($template, 'db_name');
             $id = (string) Str::uuid7();
             $database = ($this->databaseNameFor)($id);
-            if (! is_string($database) || preg_match('/^[A-Za-z0-9_]{1,63}$/D', $database) !== 1) {
+            if (! is_string($database) || ! PostgresIdentifier::isValid($database)) {
                 throw new ClaimUnavailable('Invalid allocated database name.');
             }
             $snapshot = new ResourceSnapshot('pg:'.$id, (string) Str::uuid7(), $intent->templateVersion, $intent->clusterId, $database);

@@ -12,16 +12,12 @@ use Tenant\Exceptions\Context\ContextUnavailable;
 use Tenant\Exceptions\Verification\StaleIncarnation;
 use Tenant\Exceptions\Verification\StaleRoute;
 use Tenant\Postgres\Contracts\Lifecycle\RecoveryAnchor;
-use Tenant\Postgres\Enums\ObservedEffect;
-use Tenant\Postgres\Enums\OperationStatus;
 use Tenant\Postgres\Exceptions\Claim\ClaimUnavailable;
 use Tenant\Postgres\Exceptions\OriginalOperationMissing;
 use Tenant\Postgres\Exceptions\RecoveryUnsupported;
 use Tenant\Postgres\Exceptions\ResourceQuarantined;
-use Tenant\Postgres\ExportRef;
 use Tenant\Postgres\Internal\Database\DbRow;
 use Tenant\Postgres\Internal\Recovery\AnchorHistory;
-use Tenant\Postgres\OperationKey;
 use Tenant\Postgres\OperationReceipt;
 use Tenant\Postgres\OperationRef;
 
@@ -98,26 +94,7 @@ final readonly class LifecycleOperations
 
     public function receipt(object $r): OperationReceipt
     {
-        $kind = DbRow::str($r, 'kind');
-        $keyNamespace = DbRow::str($r, 'key_namespace');
-        $id = DbRow::str($r, 'id');
-        $resourceRef = DbRow::str($r, 'resource_ref');
-        $incarnation = DbRow::str($r, 'incarnation');
-        $ref = $kind === 'export' ? new ExportRef(DbRow::str($r, 'export_id'), new OperationRef($keyNamespace, $id, $resourceRef, $incarnation)) : null;
-
-        return new OperationReceipt(
-            $id,
-            DbRow::str($r, 'intent_digest'),
-            $resourceRef,
-            $incarnation,
-            DbRow::int($r, 'attempt_generation'),
-            OperationStatus::from(DbRow::str($r, 'status')),
-            DbRow::int($r, 'receipt_version'),
-            ObservedEffect::from(DbRow::str($r, 'observed_effect')),
-            DbRow::bool($r, 'cancel_requested'),
-            new OperationKey($keyNamespace, DbRow::str($r, 'operation_key')),
-            $ref,
-        );
+        return OperationReceiptMapper::fromLifecycleRow($r);
     }
 
     public function checkpoint(string $point, object $r): void
