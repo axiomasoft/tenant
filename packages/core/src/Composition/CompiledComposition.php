@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tenant\Composition;
 
+use LogicException;
 use Packman\Attributes\Api;
 use Tenant\Data\Composition\ParticipantDeclaration;
 use Tenant\Internal\Validation\ArraySnapshot;
@@ -35,5 +36,17 @@ final readonly class CompiledComposition
         $this->profiles = ArraySnapshot::copy($profiles);
         $this->participants = ArraySnapshot::copy($participants);
         $this->services = ArraySnapshot::copy($services);
+    }
+
+    /** @return array<string, mixed> */
+    public function __serialize(): array
+    {
+        throw new LogicException('Compiled composition is process local');
+    }
+
+    /** @param array<string, mixed> $data */
+    public function __unserialize(array $data): void
+    {
+        throw new LogicException('Process-local value cannot be unserialized');
     }
 }

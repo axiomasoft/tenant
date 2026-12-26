@@ -13,6 +13,7 @@ use Packman\Panels\Contracts\Registry\PanelRegistry;
 use Packman\Panels\Data\Admission\AdmissionResult;
 use Packman\Panels\Enums\Admission\AssignmentScopeMode;
 use Packman\Panels\Enums\Admission\TenantMode;
+use Tenant\Contracts\Runtime\RuntimeGeneration;
 use Tenant\Contracts\Runtime\TenantRuntime;
 use Tenant\Data\Context\ContextState;
 use Tenant\Data\Context\Purpose;
@@ -49,6 +50,9 @@ final readonly class PanelTenant
         ?string $scopeId = null,
     ): mixed {
         $panel = $this->panels->get($panelId);
+        if (! $panel->accepts($subject)) {
+            throw new ContextDenied;
+        }
         $this->assertScope($panel, $scopeType, $scopeId);
         if ($panel->tenantMode() === TenantMode::Required && $selection->mode === IsolationMode::Central) {
             throw new ContextDenied;
@@ -65,6 +69,9 @@ final readonly class PanelTenant
     public function admit(string $panelId, object $subject, ?string $scopeType = null, ?string $scopeId = null): AdmissionResult
     {
         $panel = $this->panels->get($panelId);
+        if (! $panel->accepts($subject)) {
+            throw new ContextDenied;
+        }
         $this->assertScope($panel, $scopeType, $scopeId);
 
         return $this->admitContext($panel, $this->runtime->current(), $subject, $scopeType, $scopeId);
@@ -78,17 +85,24 @@ final readonly class PanelTenant
         if ($panel->tenantMode() === TenantMode::Required && $context->kind !== ContextKind::Active) {
             throw new ContextDenied;
         }
+        $generation = $this->runtime instanceof RuntimeGeneration ? $this->runtime->generation() : null;
 
         try {
             $scope = $this->scopes->resolve($panel, $context);
         } catch (ScopeUnavailableException) {
             throw new ContextDenied;
         }
-        $centralScope = in_array($scope->id(), ['global', 'system'], true);
-        if (($context->kind === ContextKind::Central) !== $centralScope) {
-            throw new ContextDenied;
+        if ($context->kind === ContextKind::Central) {
+            if (! in_array($scope->id(), ['global', 'system'], true)) {
+                throw new ContextDenied;
+            }
+        } else {
+            $normalized = strtolower(trim($scope->id()));
+            if ($normalized === '' || in_array($normalized, ['global', 'system'], true)) {
+                throw new ContextDenied;
+            }
         }
-        $this->assertFrameUnchanged($context);
+        $this->assertFrameUnchanged($context, $generation);
 
         $admission = $this->admitter->admit($panel, $subject, $scope, $scopeType, $scopeId);
         if ($admission === null
@@ -98,24 +112,33 @@ final readonly class PanelTenant
             throw new ContextDenied;
         }
         // The admitter is host code: it must neither enter nor restore a frame.
-        $this->assertFrameUnchanged($context);
+        $this->assertFrameUnchanged($context, $generation);
 
         return new AdmissionResult($scope, $scopeType, $scopeId, $admission->scopedWitness);
     }
 
-    private function assertFrameUnchanged(ContextState $context): void
+    private function assertFrameUnchanged(ContextState $context, ?int $generation): void
     {
-        if (! $this->runtime->current()->equals($context)) {
+        if (! $this->runtime->current()->equals($context)
+            || ($generation !== null && $this->runtime instanceof RuntimeGeneration && $this->runtime->generation() !== $generation)) {
             throw new ContextDenied;
         }
     }
 
     private function assertScope(Panel $panel, ?string $scopeType, ?string $scopeId): void
     {
-        if (($scopeType === null) !== ($scopeId === null)
-            || $scopeType === '' || $scopeId === ''
-            || ($scopeType !== null && ($panel->scopeMode() === AssignmentScopeMode::None
-                || ! in_array($scopeType, $panel->scopeTypes(), true)))) {
+        if ($scopeType === null || $scopeId === null) {
+            if ($scopeType !== $scopeId || $panel->scopeMode() === AssignmentScopeMode::Required) {
+                throw new ContextDenied;
+            }
+
+            return;
+        }
+
+        if (trim($scopeType) === ''
+            || trim($scopeId) === ''
+            || $panel->scopeMode() === AssignmentScopeMode::None
+            || ($panel->scopeTypes() !== [] && ! in_array($scopeType, $panel->scopeTypes(), true))) {
             throw new ContextDenied;
         }
     }

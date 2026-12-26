@@ -38,7 +38,8 @@ final readonly class RuntimeScopeResolver implements ContextResolverInterface
             return new ScopeRef($identity->namespace.':'.$identity->id);
         }
 
-        if ($identity->namespace !== $this->namespace || in_array($identity->id, ['global', 'system'], true)) {
+        $normalized = strtolower(trim($identity->id));
+        if ($identity->namespace !== $this->namespace || $normalized === '' || in_array($normalized, ['global', 'system'], true)) {
             throw new ScopeUnavailableException('The active identity cannot be represented in this scope.');
         }
 

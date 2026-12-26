@@ -45,7 +45,12 @@ final readonly class SelectionResolver
         if (! is_array($profile) || ($profile['version'] ?? null) !== $selection->expectedProfile->version || ! is_array($profile['modes'] ?? null) || ! in_array($selection->mode->value, $profile['modes'], true)) {
             throw new UnsupportedProfile;
         }
-        if (isset($profile['bindingCapability']) && (! is_string($profile['bindingCapability']) || ! ($this->composition->services[ServiceSlots::BINDING_DEFAULT] ?? null) instanceof BindingVerifier)) {
+        $bindingCapability = $profile['bindingCapability'] ?? null;
+        $verifier = $this->composition->services[ServiceSlots::BINDING_DEFAULT] ?? null;
+        if ($bindingCapability !== null && (! is_string($bindingCapability) || ! $verifier instanceof BindingVerifier)) {
+            throw new TenantFailure('unsupported_capability');
+        }
+        if ($selection->mode !== IsolationMode::Central && (($bindingCapability === null) !== ($verifier === null) || ($verifier !== null && ! $verifier instanceof BindingVerifier))) {
             throw new TenantFailure('unsupported_capability');
         }
         foreach ($selection->extensions as $extension) {
