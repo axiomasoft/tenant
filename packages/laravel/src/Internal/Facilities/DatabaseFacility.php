@@ -9,7 +9,6 @@ use Illuminate\Support\ConfigurationUrlParser;
 use InvalidArgumentException;
 use LogicException;
 use Packman\Attributes\Internal;
-use PDO;
 use RuntimeException;
 use Tenant\Contracts\Runtime\Facility;
 use Tenant\Contracts\Runtime\FrameState;
@@ -21,17 +20,12 @@ use Tenant\Exceptions\Context\UnsupportedProfile;
 use Tenant\Laravel\Data\ResourceDescriptor;
 use Tenant\Laravel\Enums\RuntimeProfile;
 use Tenant\Laravel\Internal\Configuration\FrameworkConfig;
+use Tenant\Laravel\Internal\Database\DatabaseRoutePolicy;
 
 /** @internal URL/replica stripping and exact restoration, with frame-local state. */
 #[Internal]
 final readonly class DatabaseFacility implements Facility
 {
-    /** @var list<string> */
-    private const array STRIPPED_ROUTING = ['url', 'read', 'write', 'connect_via_database', 'connect_via_port', 'search_path', 'schema', 'server_options'];
-
-    /** @var list<string> */
-    private const array CENTRAL_DEFAULTS = ['application_name', 'charset', 'isolation_level', 'prefix', 'prefix_indexes', 'synchronous_commit', 'timezone'];
-
     public function __construct(private DatabaseManager $databases, private FrameworkConfig $config, private string $central) {}
 
     public function prepare(PhaseContext $context, FrameState $state): void
@@ -88,20 +82,12 @@ final readonly class DatabaseFacility implements Facility
      */
     private function tenantRoute(ResourceDescriptor $facet, array $base): array
     {
-        foreach (['host', 'database', 'username', 'password'] as $key) {
-            $value = $facet->route[$key] ?? null;
-            if (! is_string($value) || $value === '') {
-                throw new InvalidArgumentException('unsupported_capability');
-            }
-        }
-        $defaults = array_intersect_key($base, array_flip(self::CENTRAL_DEFAULTS));
-        $route = array_diff_key(array_replace($defaults, $facet->route, $facet->options), array_flip(self::STRIPPED_ROUTING));
-        if (array_key_exists('options', $route)) {
-            $pdoOptions = $route['options'];
-            if (! is_array($pdoOptions)
-                || (array_key_exists(PDO::ATTR_PERSISTENT, $pdoOptions) && $pdoOptions[PDO::ATTR_PERSISTENT] !== false)) {
-                throw new InvalidArgumentException('facility_configuration');
-            }
+        DatabaseRoutePolicy::assertRouteCredentials($facet->route);
+
+        $defaults = array_intersect_key($base, array_flip(DatabaseRoutePolicy::CENTRAL_DEFAULTS));
+        $route = array_diff_key(array_replace($defaults, $facet->route, $facet->options), array_flip(DatabaseRoutePolicy::STRIPPED_ROUTING_KEYS));
+        if (array_key_exists('options', $route) && ! DatabaseRoutePolicy::hasNonPersistentPdoOptions($route['options'])) {
+            throw new InvalidArgumentException('facility_configuration');
         }
         $route['driver'] = 'tenant-guarded-pgsql';
 

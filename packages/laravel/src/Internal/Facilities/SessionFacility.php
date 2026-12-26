@@ -7,7 +7,6 @@ namespace Tenant\Laravel\Internal\Facilities;
 use Illuminate\Cache\CacheManager;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Session\SessionManager;
-use Illuminate\Session\Store;
 use LogicException;
 use Packman\Attributes\Internal;
 use RuntimeException;
@@ -19,7 +18,6 @@ use Tenant\Contracts\Runtime\RestoreContext;
 use Tenant\Enums\ContextKind;
 use Tenant\Laravel\Data\ResourceDescriptor;
 use Tenant\Laravel\Internal\Configuration\FrameworkConfig;
-use Tenant\Laravel\Internal\Storage\StoragePaths;
 
 /** @internal Live-store handler swap; no singleton originals. */
 #[Internal]
@@ -67,19 +65,7 @@ final readonly class SessionFacility implements Facility
         if ($context->candidate()->kind === ContextKind::Active) {
             $facet = ResourceScopeAccess::fromPhase($context);
             if ($this->config->get('session.driver') === 'file') {
-                // Reuse storage path/symlink refusal before creating any directory.
-                StoragePaths::assertRoot($facet->sessionRoot);
-                if (! is_dir($facet->sessionRoot) && ! mkdir($facet->sessionRoot, 0700, true) && ! is_dir($facet->sessionRoot)) {
-                    throw new RuntimeException('session directory unavailable');
-                }
-                clearstatcache(true, $facet->sessionRoot);
-                $mode = fileperms($facet->sessionRoot);
-                if ((! is_int($mode) || ($mode & 07777) !== 0700) && ! chmod($facet->sessionRoot, 0700)) {
-                    throw new RuntimeException('session directory permissions unavailable');
-                }
-                if (! is_writable($facet->sessionRoot)) {
-                    throw new RuntimeException('session directory not writable');
-                }
+                SessionDirectoryGuard::ensurePrivateDirectory($facet->sessionRoot);
                 $this->config->set('session.files', $facet->sessionRoot);
             } elseif ($this->config->get('session.driver') === 'redis') {
                 $name = $this->config->text('session.store');
@@ -132,7 +118,7 @@ final readonly class SessionFacility implements Facility
     private function swap(array $handlers = []): void
     {
         foreach (FrameworkConfig::stores($this->sessions) as $name => $store) {
-            $handler = $handlers[$name] ?? $this->freshHandler($name);
+            $handler = $handlers[$name] ?? NativeSessionHandlerFactory::create($this->app, $name);
             $this->generation->install($store, $handler);
         }
         // Drivers resolved later are built from the current session config and wrapped by provider.
@@ -185,15 +171,5 @@ final readonly class SessionFacility implements Facility
         if ($state->get('captured') === true && $this->config->get('session') !== $state->get('config')) {
             throw new RuntimeException('session restore mismatch');
         }
-    }
-
-    private function freshHandler(string $name): SessionHandlerInterface
-    {
-        $store = new SessionManager($this->app)->driver($name);
-        if (! $store instanceof Store) {
-            throw new LogicException('Invalid session Store');
-        }
-
-        return $store->getHandler();
     }
 }

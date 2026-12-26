@@ -23,13 +23,14 @@ use Tenant\Contracts\Context\ContextCodec;
 use Tenant\Contracts\Runtime\TenantRuntime;
 use Tenant\Exceptions\TenantFailure;
 use Tenant\Laravel\Configuration\TenantOptions;
+use Tenant\Laravel\Internal\Configuration\BindingGuard;
 use Tenant\Laravel\Internal\Configuration\FrameworkConfig;
+use Tenant\Laravel\Internal\Console\ConsoleCommandProbe;
 use Tenant\Laravel\Internal\Queue\ControlQueueManager;
 use Tenant\Laravel\Internal\Queue\LaravelContextDispatcher;
 use Tenant\Laravel\Internal\Queue\QueueConfiguration;
 use Tenant\Laravel\Internal\Queue\QueueContextBoundary;
 use Tenant\Laravel\Internal\Queue\QueueEventRegistrar;
-use Tenant\Laravel\Laravel\ConsoleCommandProbe;
 use Tenant\Laravel\Queue\ContextDispatcher;
 use Tenant\Laravel\Queue\QueueRegistry;
 
@@ -89,10 +90,7 @@ final class TenantQueueRegistrar implements PackageRegistrar
         }
 
         $registry = FrameworkConfig::service($app, QueueRegistry::class, QueueRegistry::class);
-
-        if ($app instanceof Container) {
-            $this->watchRebind($app, $registry);
-        }
+        BindingGuard::freeze($app, QueueRegistry::class, $registry);
 
         $options = FrameworkConfig::service($app, TenantOptions::class, TenantOptions::class);
         $queueConfig = FrameworkConfig::service($app, 'config', Repository::class);
@@ -118,18 +116,5 @@ final class TenantQueueRegistrar implements PackageRegistrar
         }
 
         return FrameworkConfig::service($container, 'cache', CacheManager::class)->store($store);
-    }
-
-    private function watchRebind(Container $container, QueueRegistry $registry): void
-    {
-        $container->rebinding(QueueRegistry::class, static function (Container $current, mixed $replacement) use ($registry): void {
-            if ($replacement === $registry) {
-                return;
-            }
-
-            $current->instance(QueueRegistry::class, $registry);
-
-            throw new TenantFailure('composition_frozen');
-        });
     }
 }

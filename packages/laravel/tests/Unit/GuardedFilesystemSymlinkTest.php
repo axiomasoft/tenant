@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Illuminate\Contracts\Filesystem\Filesystem;
 use Illuminate\Filesystem\FilesystemAdapter;
 use Illuminate\Http\File;
 use League\Flysystem\Filesystem as Flysystem;
@@ -98,6 +99,26 @@ it('checks the complete upload destination and reports successful file writes as
             ->toThrow(RuntimeException::class, 'Storage paths must not contain symbolic links.');
     } finally {
         guardedFilesystemRemove($base);
+    }
+});
+
+it('does not double-wrap StorageOperationFailed when readStream cannot open a resource', function (): void {
+    $stub = Mockery::mock(Filesystem::class);
+    $stub->shouldReceive('readStream')->once()->with('missing.txt')->andReturn(null);
+
+    $filesystem = new GuardedFilesystem(
+        $stub,
+        new GenerationGuard(static function (): void {}, static function (int $leases): void {}),
+        '/tmp',
+        localPaths: false,
+    );
+
+    try {
+        $filesystem->readStream('missing.txt');
+        $this->fail('Expected RuntimeException when readStream returns null.');
+    } catch (RuntimeException $exception) {
+        expect($exception->getMessage())->toBe('Cannot open stream')
+            ->and($exception->getPrevious())->toBeNull();
     }
 });
 

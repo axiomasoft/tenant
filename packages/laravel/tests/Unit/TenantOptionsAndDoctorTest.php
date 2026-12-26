@@ -108,7 +108,7 @@ it('uses an injected authoritative TenantOptions snapshot in TenantDoctorCheck w
     $repo = new Repository([
         'tenant' => ['central_connection' => 'should_be_ignored'],
         'database' => ['connections' => ['primary_central' => ['driver' => 'sqlite']]],
-        'cache' => ['stores' => ['tenant' => ['driver' => 'array'], 'central' => ['driver' => 'array']]],
+        'cache' => ['default' => 'tenant', 'stores' => ['tenant' => ['driver' => 'array'], 'central' => ['driver' => 'array']]],
         'queue' => [
             'failed' => ['database' => 'primary_central'],
             'connections' => [
@@ -133,7 +133,7 @@ it('reports each invalid setting on an otherwise healthy managed queue', functio
     ] : []);
     $config = [
         'database' => ['connections' => ['central' => ['driver' => 'sqlite']]],
-        'cache' => ['stores' => ['tenant' => ['driver' => 'array'], 'central' => ['driver' => 'array']]],
+        'cache' => ['default' => 'tenant', 'stores' => ['tenant' => ['driver' => 'array'], 'central' => ['driver' => 'array']]],
         'queue' => [
             'failed' => ['database' => 'central'],
             'connections' => [
@@ -170,7 +170,7 @@ it('reports each invalid setting on an otherwise healthy managed queue', functio
 it('reports both managed queue commit errors separately', function (): void {
     $repo = new Repository([
         'database' => ['connections' => ['central' => ['driver' => 'sqlite']]],
-        'cache' => ['stores' => ['tenant' => ['driver' => 'array'], 'central' => ['driver' => 'array']]],
+        'cache' => ['default' => 'tenant', 'stores' => ['tenant' => ['driver' => 'array'], 'central' => ['driver' => 'array']]],
         'queue' => [
             'failed' => ['database' => 'central'],
             'connections' => [
@@ -201,6 +201,7 @@ it('evaluates TenantDoctorCheck findings across valid, post-boot, and invalid co
             ],
         ],
         'cache' => [
+            'default' => 'tenant',
             'stores' => [
                 'tenant' => ['driver' => 'array'],
                 'central' => ['driver' => 'array'],
@@ -232,7 +233,7 @@ it('evaluates TenantDoctorCheck findings across valid, post-boot, and invalid co
             'central_cache_stores' => ['central'],
         ],
         'database' => ['connections' => []],
-        'cache' => ['stores' => ['central' => ['driver' => 'array']]],
+        'cache' => ['default' => 'central', 'stores' => ['central' => ['driver' => 'array']]],
         'queue' => ['connections' => ['database' => ['after_commit' => true]]],
     ]);
 
@@ -243,4 +244,56 @@ it('evaluates TenantDoctorCheck findings across valid, post-boot, and invalid co
         ->and($codes)->toContain('tenant.doctor.queue_after_commit')
         ->and($codes)->toContain('tenant.doctor.cache_store_collision')
         ->and($codes)->toContain('tenant.doctor.missing_cache_store');
+});
+
+it('reports facility misconfigurations shared with FacilitiesValidator in TenantDoctorCheck', function (): void {
+    $repo = new Repository([
+        'tenant' => [
+            'central_connection' => 'central',
+            'cache_stores' => ['tenant'],
+            'central_cache_stores' => ['central', 'extra'],
+            'facilities' => ['database' => true, 'cache' => true, 'session' => true, 'storage' => true],
+            'storage_driver' => 's3',
+        ],
+        'database' => ['connections' => ['central' => ['driver' => 'sqlite']]],
+        'cache' => [
+            'default' => 'central',
+            'stores' => [
+                'tenant' => ['driver' => 'redis'],
+                'central' => ['driver' => 'array'],
+            ],
+        ],
+        'session' => ['driver' => 'file', 'files' => 'relative/sessions'],
+        'queue' => [
+            'failed' => ['database' => 'central'],
+            'connections' => [
+                'database' => ['driver' => 'database', 'connection' => 'central', 'after_commit' => false],
+                'sync' => ['after_commit' => false],
+            ],
+        ],
+    ]);
+
+    $codes = array_column(new TenantDoctorCheck($repo, queueManaged: true)->run(new DoctorContext), 'code');
+
+    expect($codes)->toContain('tenant.doctor.invalid_redis_cache_connection')
+        ->and($codes)->toContain('tenant.doctor.invalid_default_cache_store')
+        ->and($codes)->toContain('tenant.doctor.unsupported_storage_driver')
+        ->and($codes)->toContain('tenant.doctor.invalid_session_root')
+        ->and($codes)->toContain('tenant.doctor.invalid_queue_control_cache');
+
+    $disabledRepo = new Repository([
+        'tenant' => [
+            'central_connection' => 'central',
+            'facilities' => ['cache' => false, 'session' => true],
+        ],
+        'database' => ['connections' => ['central' => ['driver' => 'sqlite']]],
+        'cache' => ['default' => 'shared', 'stores' => ['shared' => ['driver' => 'redis', 'connection' => 'default']]],
+        'session' => ['driver' => 'redis', 'store' => 'shared', 'connection' => 'sessions'],
+        'queue' => ['connections' => ['database' => ['after_commit' => false]]],
+    ]);
+
+    $disabledCodes = array_column(new TenantDoctorCheck($disabledRepo, queueManaged: false)->run(new DoctorContext), 'code');
+
+    expect($disabledCodes)->toContain('tenant.doctor.missing_shared_owner')
+        ->and($disabledCodes)->toContain('tenant.doctor.invalid_redis_session_store');
 });

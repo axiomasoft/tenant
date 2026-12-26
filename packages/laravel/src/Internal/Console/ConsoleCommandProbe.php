@@ -2,10 +2,12 @@
 
 declare(strict_types=1);
 
-namespace Tenant\Laravel\Laravel;
+namespace Tenant\Laravel\Internal\Console;
 
 use Illuminate\Contracts\Foundation\Application;
 use Packman\Attributes\Internal;
+use Symfony\Component\Console\Input\ArgvInput;
+use Throwable;
 
 /**
  * Detects Artisan diagnostic/inspection commands so provider boot avoids crashing before diagnostics run.
@@ -34,32 +36,31 @@ final class ConsoleCommandProbe
 
     private static function consoleCommandName(): ?string
     {
-        $rawArgv = $_SERVER['argv'] ?? null;
-
-        if (! is_array($rawArgv)) {
+        try {
+            $tokens = new ArgvInput()->getRawTokens();
+        } catch (Throwable) {
             return null;
         }
 
-        $argv = array_values($rawArgv);
-        $count = count($argv);
+        $count = count($tokens);
 
-        for ($index = 1; $index < $count; $index++) {
-            $token = $argv[$index];
+        for ($index = 0; $index < $count; $index++) {
+            $token = $tokens[$index];
 
-            if (! is_string($token) || $token === '') {
+            if ($token === '') {
                 continue;
             }
 
             if ($token === '--') {
-                $next = $argv[$index + 1] ?? null;
+                $next = $tokens[$index + 1] ?? null;
 
-                return is_string($next) && $next !== '' ? $next : null;
+                return $next !== null && $next !== '' ? $next : null;
             }
 
             if ($token === '--env') {
-                $next = $argv[$index + 1] ?? null;
+                $next = $tokens[$index + 1] ?? null;
 
-                if (is_string($next) && ! str_starts_with($next, '-')) {
+                if ($next !== null && ! str_starts_with($next, '-')) {
                     $index++;
                 }
 

@@ -58,42 +58,124 @@ final readonly class QueueRegistry
         $this->key = new SecretRef($key);
         // Rebuild every declared field by value: readonly arrays can otherwise
         // retain references to mutable host configuration after registration.
-        $this->namespaces = self::strings($namespaces);
-        $this->centralJobs = self::strings($centralJobs);
-        $profileSnapshots = [];
-        foreach ($profiles as $id => $profile) {
-            $profileSnapshots[$id] = ['version' => $profile['version'], 'modes' => self::strings($profile['modes'])];
-        }
-        $this->profiles = $profileSnapshots;
-        $extensionSnapshots = [];
-        foreach ($extensions as $type => $extension) {
-            $extensionSnapshots[$type] = ['version' => $extension['version'], 'refs' => self::strings($extension['refs'])];
-        }
-        $this->extensions = $extensionSnapshots;
-        $handlerSnapshots = [];
-        foreach ($handlers as $id => $handler) {
-            $snapshot = [
-                'producer' => $handler['producer'],
-                'purposes' => self::strings($handler['purposes']),
-                'extensions' => self::strings($handler['extensions']),
-                'admit' => $handler['admit'],
-                'handle' => $handler['handle'],
-            ];
-            if (isset($handler['failed'])) {
-                $snapshot['failed'] = $handler['failed'];
-            }
-            $handlerSnapshots[$id] = $snapshot;
-        }
-        $this->handlers = $handlerSnapshots;
+        $this->namespaces = self::normalizeStrings($namespaces, 'namespaces');
+        $this->centralJobs = self::normalizeStrings($centralJobs, 'centralJobs');
+        $this->profiles = self::normalizeProfiles($profiles);
+        $this->extensions = self::normalizeExtensions($extensions);
+        $this->handlers = self::normalizeHandlers($handlers);
     }
 
     /**
-     * @param  list<string>  $values
      * @return list<string>
      */
-    private static function strings(array $values): array
+    private static function normalizeStrings(mixed $values, string $field): array
     {
-        return array_map(static fn (string $value): string => $value, $values);
+        if (! is_array($values) || ! array_is_list($values)) {
+            throw new InvalidArgumentException(sprintf('Queue %s must be a list of strings', $field));
+        }
+
+        $result = [];
+        foreach ($values as $value) {
+            if (! is_string($value) || $value === '') {
+                throw new InvalidArgumentException(sprintf('Queue %s entries must be non-empty strings', $field));
+            }
+            $result[] = $value;
+        }
+
+        return $result;
+    }
+
+    /**
+     * @param  array<mixed>  $profiles
+     * @return array<string, array{version: int, modes: list<string>}>
+     */
+    private static function normalizeProfiles(array $profiles): array
+    {
+        $snapshots = [];
+        foreach ($profiles as $id => $profile) {
+            if (! is_string($id) || $id === '' || ! is_array($profile)) {
+                throw new InvalidArgumentException('Invalid queue profile declaration');
+            }
+            $version = $profile['version'] ?? null;
+            if (! is_int($version) || $version < 1) {
+                throw new InvalidArgumentException('Invalid queue profile version');
+            }
+            $modes = self::normalizeStrings($profile['modes'] ?? null, 'profile modes');
+            if ($modes === []) {
+                throw new InvalidArgumentException('Queue profile modes must not be empty');
+            }
+            foreach ($modes as $mode) {
+                if (IsolationMode::tryFrom($mode) === null) {
+                    throw new InvalidArgumentException('Invalid queue profile mode');
+                }
+            }
+            $snapshots[$id] = ['version' => $version, 'modes' => $modes];
+        }
+
+        return $snapshots;
+    }
+
+    /**
+     * @param  array<mixed>  $extensions
+     * @return array<string, array{version: int, refs: list<string>}>
+     */
+    private static function normalizeExtensions(array $extensions): array
+    {
+        $snapshots = [];
+        foreach ($extensions as $type => $extension) {
+            if (! is_string($type) || $type === '' || ! is_array($extension)) {
+                throw new InvalidArgumentException('Invalid queue extension declaration');
+            }
+            $version = $extension['version'] ?? null;
+            if (! is_int($version) || $version < 1) {
+                throw new InvalidArgumentException('Invalid queue extension version');
+            }
+            $refs = self::normalizeStrings($extension['refs'] ?? null, 'extension refs');
+            $snapshots[$type] = ['version' => $version, 'refs' => $refs];
+        }
+
+        return $snapshots;
+    }
+
+    /**
+     * @param  array<mixed>  $handlers
+     * @return array<string, HandlerRegistration>
+     */
+    private static function normalizeHandlers(array $handlers): array
+    {
+        $snapshots = [];
+        foreach ($handlers as $id => $handler) {
+            if (! is_string($id) || $id === '' || ! is_array($handler)) {
+                throw new InvalidArgumentException('Invalid queue handler declaration');
+            }
+            $producer = $handler['producer'] ?? null;
+            $admit = $handler['admit'] ?? null;
+            $handle = $handler['handle'] ?? null;
+            if (! is_string($producer) || $producer === '' || ! $admit instanceof Closure || ! $handle instanceof Closure) {
+                throw new InvalidArgumentException('Invalid queue handler callbacks or producer');
+            }
+
+            /** @var Closure(array<string, scalar|null>, Purpose): void $admit */
+            /** @var Closure(array<string, scalar|null>, Job): void $handle */
+            $snapshot = [
+                'producer' => $producer,
+                'purposes' => self::normalizeStrings($handler['purposes'] ?? null, 'handler purposes'),
+                'extensions' => self::normalizeStrings($handler['extensions'] ?? null, 'handler extensions'),
+                'admit' => $admit,
+                'handle' => $handle,
+            ];
+            if (array_key_exists('failed', $handler) && $handler['failed'] !== null) {
+                if (! $handler['failed'] instanceof Closure) {
+                    throw new InvalidArgumentException('Invalid queue handler failed callback');
+                }
+                /** @var Closure(array<string, scalar|null>, Throwable): void $failed */
+                $failed = $handler['failed'];
+                $snapshot['failed'] = $failed;
+            }
+            $snapshots[$id] = $snapshot;
+        }
+
+        return $snapshots;
     }
 
     public function sign(string $bytes): string

@@ -15,10 +15,12 @@ use Packman\Doctor\Data\DoctorFinding;
 use Tenant\Exceptions\TenantFailure;
 use Tenant\Laravel\Configuration\TenantOptions;
 use Tenant\Laravel\Enums\RuntimeProfile;
+use Tenant\Laravel\Internal\Configuration\TenantOptionsLoader;
+use Tenant\Laravel\Internal\Facilities\FacilityConfigDiagnostics;
 use Tenant\Laravel\Internal\Queue\QueueConfiguration;
 
 /**
- * Read-only diagnostic check for Tenant extensions, central connection, queue commit mode, and cache stores.
+ * Read-only diagnostic check for Tenant extensions, central connection, queue commit mode, and facilities.
  */
 #[Api(since: '1.0')]
 final readonly class TenantDoctorCheck implements DoctorCheck
@@ -73,15 +75,15 @@ final readonly class TenantDoctorCheck implements DoctorCheck
 
         assert($options instanceof TenantOptions);
 
-        if ($options->runtimeProfile === RuntimeProfile::PgDatabase
-            && ! is_array($this->config->get('database.connections.'.$options->centralConnection))) {
-            $findings[] = DoctorFinding::error(
-                code: 'tenant.doctor.invalid_central_connection',
-                message: sprintf('Configured central_connection "%s" is not defined in database.connections.', $options->centralConnection),
-                remediation: 'Define the named central connection in config/database.php or update tenant.central_connection.',
-                evidence: ['central_connection' => $options->centralConnection],
-            );
-        }
+        $findings = [
+            ...$findings,
+            ...new FacilityConfigDiagnostics(
+                $this->config,
+                $options,
+                allowRewrittenDrivers: true,
+                queueManaged: $this->queueManaged,
+            )->findings(),
+        ];
 
         if ($this->queueManaged || $options->runtimeProfile === RuntimeProfile::PgDatabase) {
             foreach (QueueConfiguration::mismatches($this->config, $options->centralConnection, databaseCommitOnly: ! $this->queueManaged) as $key => $expected) {
@@ -95,13 +97,11 @@ final readonly class TenantDoctorCheck implements DoctorCheck
             }
         }
 
-        $findings = [...$findings, ...$this->checkCacheStores($options)];
-
         if ($findings === []) {
             return [
                 DoctorFinding::ok(
                     code: 'tenant.doctor.healthy',
-                    message: 'Tenant PHP extensions, central connection, queue commit policy, and cache stores are valid.',
+                    message: 'Tenant PHP extensions, central connection, queue commit policy, and facilities are valid.',
                     evidence: ['runtime_profile' => $options->runtimeProfile->value, 'central_connection' => $options->centralConnection, 'cache_stores' => count($options->cacheStores)],
                 ),
             ];
@@ -117,47 +117,23 @@ final readonly class TenantDoctorCheck implements DoctorCheck
             return [$this->options, null];
         }
 
-        if ($this->optionsResolver instanceof Closure) {
-            try {
-                return [($this->optionsResolver)(), null];
-            } catch (TenantFailure $exception) {
-                $cause = $exception->causes()[0] ?? $exception;
+        try {
+            $options = $this->optionsResolver instanceof Closure
+                ? ($this->optionsResolver)()
+                : TenantOptionsLoader::load($this->config);
 
-                return [
-                    null,
-                    DoctorFinding::error(
-                        code: 'tenant.doctor.invalid_options',
-                        message: $cause->getMessage() !== '' ? $cause->getMessage() : 'Configuration key "tenant" is invalid.',
-                        remediation: 'Fix the invalid tenant configuration keys reported above.',
-                    ),
-                ];
-            } catch (InvalidConfiguration $exception) {
-                return [
-                    null,
-                    DoctorFinding::error(
-                        code: 'tenant.doctor.invalid_options',
-                        message: $exception->getMessage(),
-                        remediation: 'Fix the invalid tenant configuration keys reported above.',
-                    ),
-                ];
-            }
-        }
+            return [$options, null];
+        } catch (TenantFailure $exception) {
+            $cause = $exception->causes()[0] ?? $exception;
 
-        $rawTenant = $this->config->get('tenant', []);
-
-        if (! is_array($rawTenant)) {
             return [
                 null,
                 DoctorFinding::error(
                     code: 'tenant.doctor.invalid_options',
-                    message: 'Configuration key "tenant" must be an array.',
-                    remediation: 'Publish or restore config/tenant.php as an array.',
+                    message: $cause->getMessage() !== '' ? $cause->getMessage() : 'Configuration key "tenant" is invalid.',
+                    remediation: 'Fix the invalid tenant configuration keys reported above.',
                 ),
             ];
-        }
-
-        try {
-            return [TenantOptions::fromArray($rawTenant, 'tenant'), null];
         } catch (InvalidConfiguration $exception) {
             return [
                 null,
@@ -168,65 +144,5 @@ final readonly class TenantDoctorCheck implements DoctorCheck
                 ),
             ];
         }
-    }
-
-    /** @return list<DoctorFinding> */
-    private function checkCacheStores(TenantOptions $options): array
-    {
-        if (! $options->facilities->cache) {
-            return [];
-        }
-
-        if ($options->cacheStores === []) {
-            return [
-                DoctorFinding::error(
-                    code: 'tenant.doctor.empty_cache_stores',
-                    message: 'At least one cache store must be declared in tenant.cache_stores when tenant cache isolation is enabled.',
-                    remediation: 'Declare at least one redis or array store in config/tenant.php cache_stores.',
-                ),
-            ];
-        }
-
-        $findings = [];
-
-        foreach ($options->cacheStores as $storeName) {
-            if (in_array($storeName, $options->centralCacheStores, true)) {
-                $findings[] = DoctorFinding::error(
-                    code: 'tenant.doctor.cache_store_collision',
-                    message: sprintf('Cache store "%s" cannot appear in both tenant.cache_stores and tenant.central_cache_stores.', $storeName),
-                    remediation: 'Separate tenant-scoped and central cache stores in config/tenant.php.',
-                    evidence: ['store' => $storeName],
-                );
-
-                continue;
-            }
-
-            $store = $this->config->get('cache.stores.'.$storeName);
-
-            if (! is_array($store)) {
-                $findings[] = DoctorFinding::error(
-                    code: 'tenant.doctor.missing_cache_store',
-                    message: sprintf('Declared tenant cache store "%s" is missing from cache.stores.', $storeName),
-                    remediation: sprintf('Define cache.stores.%s in config/cache.php.', $storeName),
-                    evidence: ['store' => $storeName],
-                );
-
-                continue;
-            }
-
-            $driver = $store['driver'] ?? null;
-            $effectiveDriver = $driver === 'tenant-guarded' ? ($store['tenant_driver'] ?? null) : $driver;
-
-            if (! in_array($effectiveDriver, ['redis', 'array'], true)) {
-                $findings[] = DoctorFinding::error(
-                    code: 'tenant.doctor.unsupported_cache_driver',
-                    message: sprintf('Declared tenant cache store "%s" uses unsupported driver "%s".', $storeName, is_string($effectiveDriver) ? $effectiveDriver : get_debug_type($effectiveDriver)),
-                    remediation: 'Configure tenant cache stores with the "redis" or "array" driver.',
-                    evidence: ['store' => $storeName],
-                );
-            }
-        }
-
-        return $findings;
     }
 }

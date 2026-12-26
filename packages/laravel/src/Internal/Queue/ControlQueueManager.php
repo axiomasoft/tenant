@@ -9,6 +9,8 @@ use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Queue\Events\QueuePaused;
 use Illuminate\Queue\Events\QueueResumed;
+use Illuminate\Queue\Events\QueuesPaused;
+use Illuminate\Queue\Events\QueuesResumed;
 use Illuminate\Queue\QueueManager;
 use InvalidArgumentException;
 use Packman\Attributes\Internal;
@@ -90,11 +92,13 @@ final class ControlQueueManager extends QueueManager
     public function pauseAll(): void
     {
         $this->control->forever('illuminate:queues:paused', true);
+        $this->event(new QueuesPaused);
     }
 
     public function resumeAll(): void
     {
         $this->control->forget('illuminate:queues:paused');
+        $this->event(new QueuesResumed);
     }
 
     /**

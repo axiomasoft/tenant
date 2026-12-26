@@ -6,9 +6,12 @@ use Illuminate\Cache\CacheServiceProvider;
 use Illuminate\Config\Repository;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Debug\ExceptionHandler;
+use Illuminate\Events\Dispatcher;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Exceptions\Handler;
 use Illuminate\Queue\Console\RestartCommand;
+use Illuminate\Queue\Events\QueuesPaused;
+use Illuminate\Queue\Events\QueuesResumed;
 use Illuminate\Queue\QueueServiceProvider;
 use Illuminate\Queue\Worker;
 use Symfony\Component\Console\Tester\CommandTester;
@@ -106,4 +109,26 @@ it('fails closed when central cache stores is not exactly one name', function ()
         ->toThrow(TenantFailure::class, 'facility_configuration')
         ->and(fn () => $app->make('queue.worker'))
         ->toThrow(TenantFailure::class, 'facility_configuration');
+});
+
+it('dispatches QueuesPaused and QueuesResumed events when pausing and resuming all queues', function (): void {
+    $app = bootQueueControlApplication(['control']);
+    $dispatched = [];
+    $events = new Dispatcher($app);
+    $events->listen([QueuesPaused::class, QueuesResumed::class], static function (object $event) use (&$dispatched): void {
+        $dispatched[] = $event::class;
+    });
+    $app->instance(Illuminate\Contracts\Events\Dispatcher::class, $events);
+
+    /** @var ControlQueueManager $queue */
+    $queue = $app->make('queue');
+    $queue->pauseAll();
+    expect($queue->isPaused('database', 'emails'))->toBeTrue();
+
+    $queue->resumeAll();
+    expect($queue->isPaused('database', 'emails'))->toBeFalse()
+        ->and($dispatched)->toBe([
+            QueuesPaused::class,
+            QueuesResumed::class,
+        ]);
 });
