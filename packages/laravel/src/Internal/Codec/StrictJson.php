@@ -19,18 +19,27 @@ final class StrictJson
 
     public function object(): stdClass
     {
-        if (strlen($this->json) > 16384 || preg_match('//u', $this->json) !== 1) {
+        if (strlen($this->json) > 16384) {
             throw new InvalidArgumentException('Invalid context JSON');
         }
-        // Validate syntax without building a map, then reject duplicate decoded keys.
-        if (! json_validate($this->json, 32)) {
+        // Validate syntax and UTF-8 without building a map, then reject duplicate decoded keys.
+        if (! json_validate($this->json, 5)) {
+            $error = json_last_error();
+            if ($error === JSON_ERROR_DEPTH) {
+                throw new InvalidArgumentException('Context depth exceeded');
+            }
+            if ($error === JSON_ERROR_UTF8) {
+                throw new InvalidArgumentException('Invalid context JSON');
+            }
             throw new JsonException('Invalid context JSON syntax');
         }
-        if (! str_starts_with(ltrim($this->json), '{')) {
+        $this->offset = 0;
+        $this->whitespace();
+        if (($this->json[$this->offset] ?? '') !== '{') {
             throw new InvalidArgumentException('Context must be an object');
         }
         $this->scan(0);
-        $value = json_decode($this->json, false, 32, JSON_THROW_ON_ERROR);
+        $value = json_decode($this->json, false, 5, JSON_THROW_ON_ERROR);
         if (! $value instanceof stdClass) {
             throw new InvalidArgumentException('Context must be an object');
         }
@@ -40,22 +49,42 @@ final class StrictJson
 
     private function whitespace(): void
     {
-        while (isset($this->json[$this->offset]) && str_contains(" \t\r\n", $this->json[$this->offset])) {
-            $this->offset++;
-        }
+        $this->offset += strspn($this->json, " \t\r\n", $this->offset);
     }
 
-    private function string(): string
+    private function skipString(): void
     {
-        $start = $this->offset++;
-        while (isset($this->json[$this->offset])) {
-            $c = $this->json[$this->offset++];
-            if ($c === '\\') {
+        $this->offset++;
+        while (true) {
+            $this->offset += strcspn($this->json, '"\\', $this->offset);
+            $c = $this->json[$this->offset] ?? '';
+            if ($c === '"') {
                 $this->offset++;
+
+                return;
+            }
+            if ($c === '\\') {
+                $this->offset += 2;
 
                 continue;
             }
+            throw new InvalidArgumentException('Invalid string');
+        }
+    }
+
+    private function keyString(): string
+    {
+        $start = $this->offset;
+        $contentStart = ++$this->offset;
+        $escaped = false;
+        while (true) {
+            $this->offset += strcspn($this->json, '"\\', $this->offset);
+            $c = $this->json[$this->offset] ?? '';
             if ($c === '"') {
+                $contentEnd = $this->offset++;
+                if (! $escaped) {
+                    return substr($this->json, $contentStart, $contentEnd - $contentStart);
+                }
                 $value = json_decode(substr($this->json, $start, $this->offset - $start), true, 2, JSON_THROW_ON_ERROR);
                 if (! is_string($value)) {
                     throw new InvalidArgumentException('Invalid key');
@@ -63,8 +92,14 @@ final class StrictJson
 
                 return $value;
             }
+            if ($c === '\\') {
+                $escaped = true;
+                $this->offset += 2;
+
+                continue;
+            }
+            throw new InvalidArgumentException('Invalid string');
         }
-        throw new InvalidArgumentException('Invalid string');
     }
 
     private function scan(int $depth): void
@@ -72,14 +107,12 @@ final class StrictJson
         $this->whitespace();
         $c = $this->json[$this->offset] ?? '';
         if ($c === '"') {
-            $this->string();
+            $this->skipString();
 
             return;
         }
         if ($c !== '{' && $c !== '[') {
-            while (isset($this->json[$this->offset]) && ! str_contains(",]} \t\r\n", $this->json[$this->offset])) {
-                $this->offset++;
-            }
+            $this->offset += strcspn($this->json, ",]} \t\r\n", $this->offset);
 
             return;
         }
@@ -99,7 +132,7 @@ final class StrictJson
         while (true) {
             $this->whitespace();
             if ($object) {
-                $key = $this->string();
+                $key = $this->keyString();
                 if (isset($seen[$key])) {
                     throw new InvalidArgumentException('Duplicate JSON key');
                 }

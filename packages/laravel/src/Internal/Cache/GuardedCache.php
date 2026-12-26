@@ -6,6 +6,7 @@ namespace Tenant\Laravel\Internal\Cache;
 
 use Closure;
 use Illuminate\Cache\ArrayStore;
+use Illuminate\Cache\RedisStore;
 use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Contracts\Cache\Store;
 use LogicException;
@@ -48,6 +49,9 @@ final readonly class GuardedCache implements LockProvider, Store
     public function add(string $key, mixed $value, int $seconds): bool
     {
         $this->guard->check();
+        if ($this->store instanceof RedisStore) {
+            return $this->store->add($key, $value, $seconds);
+        }
         if (method_exists($this->store, 'add')) {
             $result = (Closure::fromCallable([$this->store, 'add']))($key, $value, $seconds);
             if (! is_bool($result)) {
@@ -104,6 +108,9 @@ final readonly class GuardedCache implements LockProvider, Store
     public function touch($key, $seconds)
     {
         $this->guard->check();
+        if ($this->store instanceof RedisStore) {
+            return $this->store->touch($key, $seconds);
+        }
 
         return self::touchDriver($this->store, $key, $seconds);
     }
@@ -126,6 +133,28 @@ final readonly class GuardedCache implements LockProvider, Store
         $this->guard->check();
 
         return $this->store->forget($key);
+    }
+
+    /**
+     * Preserve RedisStore's pipelined multi-key delete; Repository detects this optional method.
+     *
+     * @param  array<array-key, string>  $keys
+     * @return list<bool>
+     */
+    public function forgetManyKeys(array $keys): array
+    {
+        $this->guard->check();
+        $list = array_values($keys);
+        if ($this->store instanceof RedisStore) {
+            return $this->store->forgetManyKeys($list);
+        }
+
+        $results = [];
+        foreach ($list as $key) {
+            $results[] = $this->store->forget($key);
+        }
+
+        return $results;
     }
 
     public function flush(): never

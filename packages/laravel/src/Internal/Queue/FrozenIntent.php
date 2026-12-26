@@ -15,9 +15,9 @@ use Tenant\Laravel\Queue\ScalarJob;
 final class FrozenIntent
 {
     /** @return array{wire: string, purpose: string, producer: string, handler: string, data: array<string, scalar|null>, signature: string} */
-    public static function payload(FrozenDispatch $intent, ScalarJob $job, ContextCodec $codec, QueueRegistry $registry): array
+    public static function payload(FrozenDispatch $intent, ScalarJob $job, ContextCodec $codec, QueueRegistry $registry, ?string $wire = null): array
     {
-        $payload = ['wire' => $codec->encode($intent->reference), 'purpose' => $intent->purpose->id, 'producer' => $job->producer, 'handler' => $job->handler, 'data' => $job->data];
+        $payload = ['wire' => $wire ?? $codec->encode($intent->reference), 'purpose' => $intent->purpose->id, 'producer' => $job->producer, 'handler' => $job->handler, 'data' => $job->data];
         $payload['signature'] = $registry->sign(self::bytes($payload));
 
         return $payload;

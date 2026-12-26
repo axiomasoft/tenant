@@ -61,8 +61,14 @@ final class StoragePaths
         return $decoded;
     }
 
-    /** Walks the root's ancestors (unless the caller already did) and every segment of $path below it. */
-    public static function assertNoSymlinks(string $root, string $path, bool $rootWalked = false): void
+    /**
+     * Walks the root's ancestors (unless the caller already did) and every segment of $path below it.
+     *
+     * @param  array<string, true>  $checked
+     *
+     * @param-out array<string, true> $checked
+     */
+    public static function assertNoSymlinks(string $root, string $path, bool $rootWalked = false, array &$checked = []): void
     {
         $candidate = rtrim($root, DIRECTORY_SEPARATOR);
         if (! $rootWalked) {
@@ -75,11 +81,15 @@ final class StoragePaths
             }
 
             $candidate .= DIRECTORY_SEPARATOR.$segment;
+            if (isset($checked[$candidate])) {
+                continue;
+            }
             clearstatcache(true, $candidate);
 
             if (is_link($candidate)) {
                 throw new StorageOperationFailed('Storage paths must not contain symbolic links.');
             }
+            $checked[$candidate] = true;
         }
     }
 
