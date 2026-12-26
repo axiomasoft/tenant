@@ -7,6 +7,7 @@ namespace Tenant\Postgres;
 use Closure;
 use Packman\Attributes\Api;
 use RuntimeException;
+use SensitiveParameter;
 use Tenant\Postgres\Contracts\Lifecycle\ArchiveStore;
 use Tenant\Postgres\Exceptions\ArchiveUnverified;
 use Tenant\Postgres\Internal\Claim\CanonicalIntent;
@@ -20,8 +21,29 @@ use Throwable;
 #[Api(since: '1.0')]
 final readonly class PgDumpArchiveStore implements ArchiveStore
 {
+    private const int MAX_STDERR_BYTES = 65536;
+
+    private const float DEFAULT_TIMEOUT_SECONDS = 300.0;
+
     /** @param Closure(object): array<string, mixed> $managementRoute Trusted owner route, never wire input. */
-    public function __construct(private string $root, private string $destinationRef, private Closure $managementRoute, private string $pgDump) {}
+    public function __construct(
+        private string $root,
+        private string $destinationRef,
+        #[SensitiveParameter]
+        private Closure $managementRoute,
+        private string $pgDump,
+    ) {}
+
+    /** @return array<string, mixed> */
+    public function __debugInfo(): array
+    {
+        return [
+            'root' => $this->root,
+            'destinationRef' => $this->destinationRef,
+            'managementRoute' => '[REDACTED]',
+            'pgDump' => $this->pgDump,
+        ];
+    }
 
     public function write(object $resource, string $operationId, string $exportId, string $destinationRef): ArchiveManifest
     {
@@ -41,80 +63,91 @@ final readonly class PgDumpArchiveStore implements ArchiveStore
         PostgresIdentifier::assert($databaseName);
         $executable = $this->executable();
         $environment = $this->processEnvironment($route);
-        $tmp = $path.'.partial';
-        $output = fopen($tmp, 'x');
-        if ($output === false) {
-            throw new RuntimeException('Archive output unavailable.');
-        }
-        chmod($tmp, 0600);
-        $errors = fopen('php://temp', 'w+');
-        if ($errors === false) {
-            fclose($output);
-            throw new RuntimeException('Archive error stream unavailable.');
-        }
-        try {
-            $process = proc_open([$executable, '--format=custom', '--no-owner', '--no-privileges', '--dbname', $databaseName], [0 => ['file', '/dev/null', 'r'], 1 => $output, 2 => $errors], $pipes, env_vars: $environment);
-            if (! is_resource($process) || proc_close($process) !== 0) {
-                throw new RuntimeException('Native pg_dump failed; archive remains quarantined.');
-            }
-            if (! fflush($output) || ! fsync($output)) {
-                throw new RuntimeException('Archive sync failed.');
-            }
-        } finally {
-            fclose($output);
-            fclose($errors);
-        }
-        $sha256 = hash_file('sha256', $tmp);
-        $sizeBytes = filesize($tmp);
-        if (! is_string($sha256) || ! is_int($sizeBytes)) {
-            throw new RuntimeException('Archive integrity computation failed.');
-        }
-        $manifest = new ArchiveManifest(
-            $exportId,
-            $operationId,
-            DbRow::str($resource, 'resource_ref'),
-            DbRow::str($resource, 'incarnation'),
-            DbRow::str($resource, 'route_revision'),
-            DbRow::str($resource, 'recovery_generation'),
-            $destinationRef,
-            $sha256,
-            $sizeBytes,
-        );
-        if (! rename($tmp, $path)) {
-            throw new RuntimeException('Archive commit failed.');
-        }
-        $file = fopen($path.'.manifest.partial', 'x');
-        if ($file === false) {
-            throw new RuntimeException('Archive manifest unavailable.');
-        }
-        chmod($path.'.manifest.partial', 0600);
-        try {
-            $bytes = json_encode(get_object_vars($manifest), JSON_THROW_ON_ERROR);
-            if (fwrite($file, $bytes) !== strlen($bytes) || ! fflush($file) || ! fsync($file)) {
-                throw new RuntimeException('Manifest sync failed.');
-            }
-        } finally {
-            fclose($file);
-        }
-        if (! rename($path.'.manifest.partial', $path.'.manifest')) {
-            throw new RuntimeException('Manifest commit failed.');
-        }
-        $directory = fopen($this->root, 'r');
-        if ($directory === false) {
-            throw new RuntimeException('Archive directory unavailable.');
-        }
-        try {
-            if (! fsync($directory)) {
-                throw new RuntimeException('Archive directory sync failed.');
-            }
-        } finally {
-            fclose($directory);
-        }
-        if (! $this->verify($manifest)) {
-            throw new ArchiveUnverified('archive_unverified');
-        }
 
-        return $manifest;
+        $tmp = $path.'.partial.'.bin2hex(random_bytes(8));
+        $manifestTmp = $path.'.manifest.partial.'.bin2hex(random_bytes(8));
+        $dumpCommitted = false;
+
+        try {
+            $output = fopen($tmp, 'x');
+            if ($output === false) {
+                throw new RuntimeException('Archive output unavailable.');
+            }
+            chmod($tmp, 0600);
+            try {
+                $this->runPgDump($executable, $databaseName, $output, $environment);
+                if (! fflush($output) || ! fsync($output)) {
+                    throw new RuntimeException('Archive sync failed.');
+                }
+            } finally {
+                fclose($output);
+            }
+
+            $sha256 = hash_file('sha256', $tmp);
+            $sizeBytes = filesize($tmp);
+            if (! is_string($sha256) || ! is_int($sizeBytes)) {
+                throw new RuntimeException('Archive integrity computation failed.');
+            }
+            $manifest = new ArchiveManifest(
+                $exportId,
+                $operationId,
+                DbRow::str($resource, 'resource_ref'),
+                DbRow::str($resource, 'incarnation'),
+                DbRow::str($resource, 'route_revision'),
+                DbRow::str($resource, 'recovery_generation'),
+                $destinationRef,
+                $sha256,
+                $sizeBytes,
+            );
+            if (! rename($tmp, $path)) {
+                throw new RuntimeException('Archive commit failed.');
+            }
+            $dumpCommitted = true;
+
+            $file = fopen($manifestTmp, 'x');
+            if ($file === false) {
+                throw new RuntimeException('Archive manifest unavailable.');
+            }
+            chmod($manifestTmp, 0600);
+            try {
+                $bytes = json_encode(get_object_vars($manifest), JSON_THROW_ON_ERROR);
+                if (fwrite($file, $bytes) !== strlen($bytes) || ! fflush($file) || ! fsync($file)) {
+                    throw new RuntimeException('Manifest sync failed.');
+                }
+            } finally {
+                fclose($file);
+            }
+            if (! rename($manifestTmp, $path.'.manifest')) {
+                throw new RuntimeException('Manifest commit failed.');
+            }
+            $directory = fopen($this->root, 'r');
+            if ($directory === false) {
+                throw new RuntimeException('Archive directory unavailable.');
+            }
+            try {
+                if (! fsync($directory)) {
+                    throw new RuntimeException('Archive directory sync failed.');
+                }
+            } finally {
+                fclose($directory);
+            }
+            if (! $this->verify($manifest)) {
+                throw new ArchiveUnverified('archive_unverified');
+            }
+
+            return $manifest;
+        } catch (Throwable $failure) {
+            if (is_file($tmp)) {
+                @unlink($tmp);
+            }
+            if (is_file($manifestTmp)) {
+                @unlink($manifestTmp);
+            }
+            if ($dumpCommitted && ! is_file($path.'.manifest') && is_file($path)) {
+                @unlink($path);
+            }
+            throw $failure;
+        }
     }
 
     public function verify(ArchiveManifest $manifest): bool
@@ -142,12 +175,95 @@ final readonly class PgDumpArchiveStore implements ArchiveStore
     {
         $this->directory();
         $path = $this->path($exportId).'.manifest';
+        clearstatcache(true, $path);
         if (is_link($path) || ! is_file($path)) {
             return null;
         }
         $manifest = $this->recoverManifest($exportId);
 
         return $manifest->exportId === $exportId && $this->verify($manifest) ? $manifest : null;
+    }
+
+    /**
+     * @param  resource  $output
+     * @param  array<string, string>  $environment
+     */
+    private function runPgDump(string $executable, string $databaseName, mixed $output, array $environment): void
+    {
+        clearstatcache(true, $executable);
+        if (! is_file($executable) || ! is_executable($executable)) {
+            throw new RuntimeException('pg_dump executable is unavailable.');
+        }
+
+        $pipes = [];
+        $process = proc_open(
+            [$executable, '--format=custom', '--no-owner', '--no-privileges', '--dbname', $databaseName],
+            [0 => ['file', '/dev/null', 'r'], 1 => $output, 2 => ['pipe', 'w']],
+            $pipes,
+            env_vars: $environment,
+        );
+        if (! is_resource($process)) {
+            throw new RuntimeException('Native pg_dump failed; archive remains quarantined.');
+        }
+
+        $stderr = $pipes[2] ?? null;
+        if (is_resource($stderr)) {
+            stream_set_blocking($stderr, false);
+        }
+
+        $deadline = microtime(true) + self::DEFAULT_TIMEOUT_SECONDS;
+        $capturedBytes = 0;
+        $exitCode = -1;
+        $timedOut = false;
+
+        try {
+            while (true) {
+                if (is_resource($stderr)) {
+                    $chunk = fread($stderr, 8192);
+                    if (is_string($chunk) && $chunk !== '' && $capturedBytes < self::MAX_STDERR_BYTES) {
+                        $capturedBytes += strlen($chunk);
+                    }
+                }
+
+                $status = proc_get_status($process);
+                if (! $status['running']) {
+                    $exitCode = $status['exitcode'];
+                    break;
+                }
+
+                if (microtime(true) >= $deadline) {
+                    $timedOut = true;
+                    proc_terminate($process, 9);
+                    break;
+                }
+
+                usleep(5000);
+            }
+
+            if (is_resource($stderr)) {
+                while (! feof($stderr)) {
+                    $chunk = fread($stderr, 8192);
+                    if ($chunk === false || $chunk === '') {
+                        break;
+                    }
+                }
+            }
+        } finally {
+            if (is_resource($stderr)) {
+                fclose($stderr);
+            }
+            $closedCode = proc_close($process);
+            if ($exitCode === -1) {
+                $exitCode = $closedCode;
+            }
+        }
+
+        if ($timedOut) {
+            throw new RuntimeException('Native pg_dump timed out; archive remains quarantined.');
+        }
+        if ($exitCode !== 0) {
+            throw new RuntimeException('Native pg_dump failed; archive remains quarantined.');
+        }
     }
 
     private function recoverManifest(string $exportId): ArchiveManifest
@@ -166,6 +282,7 @@ final readonly class PgDumpArchiveStore implements ArchiveStore
 
     private function directory(): void
     {
+        clearstatcache(true, $this->root);
         if (! is_dir($this->root) || is_link($this->root) || (fileperms($this->root) & 0077) !== 0) {
             throw new RuntimeException('Archive requires a private durable directory.');
         }
@@ -178,15 +295,20 @@ final readonly class PgDumpArchiveStore implements ArchiveStore
         $host = $route['host'] ?? null;
         $username = $route['username'] ?? null;
         $password = $route['password'] ?? null;
-        $port = $route['port'] ?? 5432;
-        if (! is_string($host) || ! is_string($username) || ! is_string($password) || (! is_int($port) && ! is_string($port))
-            || str_contains($host, "\0") || str_contains($username, "\0") || str_contains($password, "\0") || str_contains((string) $port, "\0")) {
+        $port = PostgresRoute::normalizePort($route['port'] ?? 5432);
+        if (! is_string($host) || $host === ''
+            || ! is_string($username) || $username === ''
+            || ! is_string($password)
+            || $port === null
+            || preg_match('/[\x00-\x1f\x7f]/', $host) === 1
+            || preg_match('/[\x00-\x1f\x7f]/', $username) === 1
+            || str_contains($password, "\0")) {
             throw new RuntimeException('Archive route credentials are invalid.');
         }
         $environment = ['PGHOST' => $host, 'PGPORT' => (string) $port, 'PGUSER' => $username, 'PGPASSWORD' => $password, 'PGCONNECT_TIMEOUT' => '10'];
         foreach (['sslmode' => 'PGSSLMODE', 'sslcert' => 'PGSSLCERT', 'sslkey' => 'PGSSLKEY', 'sslrootcert' => 'PGSSLROOTCERT'] as $option => $variable) {
             if (isset($route[$option])) {
-                if (! is_string($route[$option]) || $route[$option] === '' || str_contains($route[$option], "\0")) {
+                if (! is_string($route[$option]) || $route[$option] === '' || preg_match('/[\x00-\x1f\x7f]/', $route[$option]) === 1) {
                     throw new RuntimeException('Archive TLS configuration is invalid.');
                 }
                 $environment[$variable] = $route[$option];
@@ -202,7 +324,10 @@ final readonly class PgDumpArchiveStore implements ArchiveStore
 
     private function executable(): string
     {
-        if ($this->pgDump === '' || str_contains($this->pgDump, "\0") || ! str_starts_with($this->pgDump, '/')) {
+        if ($this->pgDump === ''
+            || preg_match('/[\x00-\x1f\x7f]/', $this->pgDump) === 1
+            || ! str_starts_with($this->pgDump, '/')
+            || in_array('..', explode('/', $this->pgDump), true)) {
             throw new RuntimeException('pg_dump must be an absolute path.');
         }
 

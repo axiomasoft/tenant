@@ -352,7 +352,14 @@ final readonly class LifecycleJournal
             if ($this->operations->table()->where('id', $rId)->where('status', OperationStatus::Accepted->value)->where('cancel_requested', false)->update(['status' => OperationStatus::Running->value, 'attempt_generation' => 1, 'receipt_version' => 2, 'database_oid' => $databaseOid, 'backend_pid' => DbRow::raw($backend, 'pid'), 'backend_start' => DbRow::str($backend, 'started')]) !== 1) {
                 throw new ClaimUnavailable('Attempt changed before submission.');
             }
-            $this->connection->table('tenant_pg_resources')->where('resource_ref', $rResourceRef)->where('incarnation', $rIncarnation)->update(['status' => $rKind === 'export' ? ResourceStatus::Exporting->value : ResourceStatus::Deleting->value]);
+            $updated = $this->connection->table('tenant_pg_resources')
+                ->where('resource_ref', $rResourceRef)
+                ->where('incarnation', $rIncarnation)
+                ->whereNull('deleted_at')
+                ->update(['status' => $rKind === 'export' ? ResourceStatus::Exporting->value : ResourceStatus::Deleting->value]);
+            if ($updated !== 1) {
+                throw new ClaimUnavailable('Resource changed before submission.');
+            }
         });
         $r = $this->operations->find($id);
         try {
@@ -375,11 +382,11 @@ final readonly class LifecycleJournal
             $this->archiveVerifier->verifyForDelete($r);
             ($this->verifyBinding)($this->operations->resource($r));
             $this->guard($r, $fence);
-            $now = $this->targets->databaseOn($target, $rDatabaseName);
-            $nowOid = $now === null ? null : DbRow::raw($now, 'oid');
-            if ($now === null || (! is_int($nowOid) && ! is_string($nowOid)) || (string) $nowOid !== DbRow::optStr($r, 'database_oid')) {
-                throw new ClaimUnavailable('Original database changed before DROP.');
+            $expectedOid = DbRow::optStr($r, 'database_oid');
+            if ($expectedOid === null || $expectedOid === '') {
+                throw new ClaimUnavailable('Original database OID missing before DROP.');
             }
+            $this->targets->assertSafeToDrop($target, $rDatabaseName, $expectedOid);
             // Direct pinned PDO: Illuminate must never reconnect/retry a lost DDL reply.
             $pdo = $target->getPdo();
             $fence();
@@ -423,12 +430,16 @@ final readonly class LifecycleJournal
             }
             $this->operations->table()->where('id', $id)->update($changes);
             $target = ['status' => $effect === ObservedEffect::Dropped->value ? ResourceStatus::Deleted->value : ($cancel ? ResourceStatus::Quarantined->value : ResourceStatus::Exported->value)];
+            $resourceQuery = $this->connection->table('tenant_pg_resources')
+                ->where('resource_ref', $resourceRef)
+                ->where('incarnation', $incarnation)
+                ->whereNull('deleted_at');
             if ($effect === ObservedEffect::Dropped->value) {
                 $target['deleted_at'] = new DateTimeImmutable;
                 $target['capacity_released'] = true;
+                $resourceQuery->where('capacity_released', false);
             }
-            $updated = $this->connection->table('tenant_pg_resources')
-                ->where('resource_ref', $resourceRef)->where('incarnation', $incarnation)->whereNull('deleted_at')->update($target);
+            $updated = $resourceQuery->update($target);
             if ($updated !== 1) {
                 throw new ClaimUnavailable('Resource changed before publication.');
             }

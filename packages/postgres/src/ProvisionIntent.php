@@ -21,6 +21,7 @@ final readonly class ProvisionIntent
         public array $parameters,
     ) {
         if ($hostIntentRef === '' || strlen($hostIntentRef) > 128 || str_contains($hostIntentRef, '://')
+            || preg_match('/[\x00-\x1f\x7f]/', $hostIntentRef) === 1
             || $templateVersion < 1 || preg_match('/^[a-f0-9]{64}$/D', $manifestHash) !== 1) {
             throw new InvalidArgumentException('Invalid provisioning intent.');
         }

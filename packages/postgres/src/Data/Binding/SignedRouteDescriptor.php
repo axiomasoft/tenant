@@ -6,6 +6,7 @@ namespace Tenant\Postgres\Data\Binding;
 
 use InvalidArgumentException;
 use Packman\Attributes\Api;
+use SensitiveParameter;
 use Tenant\Postgres\Exceptions\Provisioning\TemplateIntegrityException;
 use Tenant\Postgres\Internal\Crypto\Base64Url;
 use Tenant\Postgres\Internal\Database\PostgresRoute;
@@ -16,6 +17,7 @@ use function json_encode;
 use function ksort;
 use function sodium_crypto_sign_detached;
 use function sodium_crypto_sign_verify_detached;
+use function sodium_memzero;
 use function time;
 
 use const JSON_THROW_ON_ERROR;
@@ -44,28 +46,9 @@ final readonly class SignedRouteDescriptor
         public string $signature,
         public ?int $expiresAt = null,
     ) {
-        foreach ([
-            'resourceRef' => $resourceRef,
-            'incarnation' => $incarnation,
-            'routeRevision' => $routeRevision,
-            'recoveryGeneration' => $recoveryGeneration,
-            'clusterId' => $clusterId,
-            'host' => $host,
-            'database' => $database,
-            'keyId' => $keyId,
-            'signature' => $signature,
-        ] as $field => $value) {
-            if ($value === '') {
-                throw new InvalidArgumentException(sprintf('Signed route descriptor field "%s" must be non-empty.', $field));
-            }
-        }
-
-        if ($port < 1 || $port > 65535) {
-            throw new InvalidArgumentException('Signed route descriptor port must be between 1 and 65535.');
-        }
-
-        if ($expiresAt !== null && $expiresAt < 1) {
-            throw new InvalidArgumentException('Signed route descriptor expiresAt must be a positive Unix timestamp.');
+        self::assertFields($resourceRef, $incarnation, $routeRevision, $recoveryGeneration, $clusterId, $host, $port, $database, $keyId, $expiresAt);
+        if ($signature === '') {
+            throw new InvalidArgumentException('Signed route descriptor field "signature" must be non-empty.');
         }
     }
 
@@ -79,32 +62,43 @@ final readonly class SignedRouteDescriptor
         int $port,
         string $database,
         string $keyId,
+        #[SensitiveParameter]
         string $secretKeyBase64Url,
         ?int $expiresAt = null,
     ): self {
+        self::assertFields($resourceRef, $incarnation, $routeRevision, $recoveryGeneration, $clusterId, $host, $port, $database, $keyId, $expiresAt);
         if ($secretKeyBase64Url === '') {
             throw new InvalidArgumentException('Signing key must be non-empty.');
         }
 
-        $secretKey = Base64Url::decode($secretKeyBase64Url, 'Invalid base64url encoding in signed route descriptor.');
-        if (strlen($secretKey) !== SODIUM_CRYPTO_SIGN_SECRETKEYBYTES) {
-            throw new InvalidArgumentException('Invalid Ed25519 secret key length.');
+        try {
+            $secretKey = Base64Url::decode($secretKeyBase64Url, 'Invalid Ed25519 signing key encoding.');
+        } catch (TemplateIntegrityException) {
+            throw new InvalidArgumentException('Invalid Ed25519 signing key encoding.');
         }
 
-        $payload = self::canonicalPayload(
-            $resourceRef,
-            $incarnation,
-            $routeRevision,
-            $recoveryGeneration,
-            $clusterId,
-            $host,
-            $port,
-            $database,
-            $keyId,
-            $expiresAt,
-        );
-        $rawSignature = sodium_crypto_sign_detached(self::DOMAIN_PREFIX.$payload, $secretKey);
-        $signature = Base64Url::encode($rawSignature);
+        try {
+            if (strlen($secretKey) !== SODIUM_CRYPTO_SIGN_SECRETKEYBYTES) {
+                throw new InvalidArgumentException('Invalid Ed25519 secret key length.');
+            }
+
+            $payload = self::canonicalPayload(
+                $resourceRef,
+                $incarnation,
+                $routeRevision,
+                $recoveryGeneration,
+                $clusterId,
+                $host,
+                $port,
+                $database,
+                $keyId,
+                $expiresAt,
+            );
+            $rawSignature = sodium_crypto_sign_detached(self::DOMAIN_PREFIX.$payload, $secretKey);
+            $signature = Base64Url::encode($rawSignature);
+        } finally {
+            sodium_memzero($secretKey);
+        }
 
         return new self(
             resourceRef: $resourceRef,
@@ -119,6 +113,42 @@ final readonly class SignedRouteDescriptor
             signature: $signature,
             expiresAt: $expiresAt,
         );
+    }
+
+    private static function assertFields(
+        string $resourceRef,
+        string $incarnation,
+        string $routeRevision,
+        string $recoveryGeneration,
+        string $clusterId,
+        string $host,
+        int $port,
+        string $database,
+        string $keyId,
+        ?int $expiresAt,
+    ): void {
+        foreach ([
+            'resourceRef' => $resourceRef,
+            'incarnation' => $incarnation,
+            'routeRevision' => $routeRevision,
+            'recoveryGeneration' => $recoveryGeneration,
+            'clusterId' => $clusterId,
+            'host' => $host,
+            'database' => $database,
+            'keyId' => $keyId,
+        ] as $field => $value) {
+            if ($value === '') {
+                throw new InvalidArgumentException(sprintf('Signed route descriptor field "%s" must be non-empty.', $field));
+            }
+        }
+
+        if ($port < 1 || $port > 65535) {
+            throw new InvalidArgumentException('Signed route descriptor port must be between 1 and 65535.');
+        }
+
+        if ($expiresAt !== null && $expiresAt < 1) {
+            throw new InvalidArgumentException('Signed route descriptor expiresAt must be a positive Unix timestamp.');
+        }
     }
 
     /** @param array<string, mixed> $data */

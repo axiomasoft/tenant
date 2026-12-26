@@ -100,6 +100,16 @@ final class DbRow
             }
         }
 
+        if (($map['search_path'] ?? null) === 'public') {
+            unset($map['search_path']);
+        }
+        if (($map['schema'] ?? null) === 'public') {
+            unset($map['schema']);
+        }
+        if (($map['direct'] ?? null) === []) {
+            unset($map['direct']);
+        }
+
         return $map;
     }
 }
