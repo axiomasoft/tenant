@@ -12,6 +12,7 @@ use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Cookie\CookieJar;
 use Illuminate\Http\Request;
 use Illuminate\Session\SessionManager;
+use InvalidArgumentException;
 use LogicException;
 use Packman\Attributes\Api;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
@@ -25,13 +26,31 @@ use Tenant\Data\Context\Selection;
 use Tenant\Exceptions\TenantFailure;
 use Tenant\Laravel\Internal\Boundary\ProcessBoundary;
 use Tenant\Laravel\Internal\Configuration\FrameworkConfig;
+use Throwable;
 
 /** Host front-controller boundary. Use send() to include deferred response IO. */
 #[Api(since: '1.0')]
 final readonly class ContextRequestBoundary
 {
-    /** @param Closure(Request): Selection $select Trusted host route/admission. */
-    public function __construct(private TenantRuntime $runtime, private Container $app, private Closure $select) {}
+    private Purpose $purpose;
+
+    /** @var list<Closure(): void> */
+    private array $flushCallbacks;
+
+    /**
+     * @param  Closure(Request): Selection  $select  Trusted host route/admission.
+     * @param  list<Closure(): void>  $flushCallbacks  Host-provided callbacks invoked on every resident-state flush.
+     */
+    public function __construct(
+        private TenantRuntime $runtime,
+        private Container $app,
+        private Closure $select,
+        ?Purpose $purpose = null,
+        array $flushCallbacks = [],
+    ) {
+        $this->purpose = $purpose ?? new Purpose('tenant:http');
+        $this->flushCallbacks = self::normalizeFlushCallbacks($flushCallbacks);
+    }
 
     public function handle(Request $request, Kernel $kernel): Response
     {
@@ -57,7 +76,7 @@ final readonly class ContextRequestBoundary
             $this->assertContext($baseline, $baselineGeneration);
             $this->dropResidentState();
             $entered = true;
-            $result = $this->runtime->run($selection, new Purpose('tenant:http'), function () use ($request, $kernel, $send): Response {
+            $result = $this->runtime->run($selection, $this->purpose, function () use ($request, $kernel, $send): Response {
                 $response = null;
                 $expected = $this->runtime->current();
                 $expectedGeneration = $this->currentGeneration();
@@ -114,21 +133,61 @@ final readonly class ContextRequestBoundary
 
     private function dropResidentState(): void
     {
-        if ($this->app->bound('session')) {
-            foreach (FrameworkConfig::stores(FrameworkConfig::service($this->app, 'session', SessionManager::class)) as $store) {
-                $store->flush();
-                $store->setId(null);
-                $store->setExists(false);
+        $failure = null;
+
+        try {
+            if ($this->app->bound('session')) {
+                foreach (FrameworkConfig::stores(FrameworkConfig::service($this->app, 'session', SessionManager::class)) as $store) {
+                    $store->flush();
+                    $store->setId(null);
+                    $store->setExists(false);
+                }
+            }
+            if ($this->app->bound('auth')) {
+                FrameworkConfig::service($this->app, 'auth', AuthManager::class)->forgetGuards();
+            }
+            if ($this->app->resolved('cookie')) {
+                FrameworkConfig::service($this->app, 'cookie', CookieJar::class)->flushQueuedCookies();
+            }
+            if ($this->app instanceof ConcreteContainer) {
+                $this->app->forgetScopedInstances();
+            }
+        } catch (Throwable $error) {
+            $failure = $error;
+        }
+
+        foreach ($this->flushCallbacks as $callback) {
+            try {
+                $callback();
+            } catch (Throwable $error) {
+                $failure ??= $error;
             }
         }
-        if ($this->app->bound('auth')) {
-            FrameworkConfig::service($this->app, 'auth', AuthManager::class)->forgetGuards();
+
+        if ($failure !== null) {
+            throw $failure;
         }
-        if ($this->app->resolved('cookie')) {
-            FrameworkConfig::service($this->app, 'cookie', CookieJar::class)->flushQueuedCookies();
+    }
+
+    /**
+     * @param  array<mixed>  $callbacks
+     * @return list<Closure(): void>
+     */
+    private static function normalizeFlushCallbacks(array $callbacks): array
+    {
+        if (! array_is_list($callbacks)) {
+            throw new InvalidArgumentException('Flush callbacks must be a list of closures.');
         }
-        if ($this->app instanceof ConcreteContainer) {
-            $this->app->forgetScopedInstances();
+
+        $normalized = [];
+        foreach ($callbacks as $callback) {
+            if (! $callback instanceof Closure) {
+                throw new InvalidArgumentException('Flush callbacks must be closures.');
+            }
+            /** @var Closure(): void $callback */
+            $normalized[] = $callback;
         }
+
+        return $normalized;
     }
 }

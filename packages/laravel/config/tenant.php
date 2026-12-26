@@ -11,6 +11,7 @@ return [
     'database_search_path' => null,
     'cache_stores' => ['tenant'],
     'central_cache_stores' => ['central'],
+    'queue_control_store' => null,
     'facilities' => ['database' => true, 'cache' => true, 'session' => true, 'storage' => true],
     'storage_driver' => 'local',
     'shared' => [],

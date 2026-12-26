@@ -33,6 +33,7 @@ final readonly class TenantOptions implements OptionsFactory
         public array $shared = [],
         public RuntimeProfile $runtimeProfile = RuntimeProfile::PgDatabase,
         public string|array|null $databaseSearchPath = null,
+        public ?string $queueControlStore = null,
     ) {}
 
     /** @param array<array-key, mixed> $config */
@@ -42,13 +43,14 @@ final readonly class TenantOptions implements OptionsFactory
         $validator = new ConfigurationValidator;
         $validator->rejectUnknownKeys(
             $config,
-            ['central_connection', 'cache_stores', 'central_cache_stores', 'facilities', 'storage_driver', 'shared', 'runtime_profile', 'database_search_path'],
+            ['central_connection', 'cache_stores', 'central_cache_stores', 'queue_control_store', 'facilities', 'storage_driver', 'shared', 'runtime_profile', 'database_search_path'],
             $path,
         );
         $config = array_replace([
             'central_connection' => 'central',
             'cache_stores' => ['tenant'],
             'central_cache_stores' => ['central'],
+            'queue_control_store' => null,
             'facilities' => [],
             'storage_driver' => 'local',
             'shared' => [],
@@ -65,6 +67,18 @@ final readonly class TenantOptions implements OptionsFactory
 
         $cacheStores = self::stringList($validator, $path.'.cache_stores', $config['cache_stores'], ['tenant']);
         $centralCacheStores = self::stringList($validator, $path.'.central_cache_stores', $config['central_cache_stores'], ['central']);
+
+        $queueControlStore = $config['queue_control_store'];
+
+        if ($queueControlStore !== null) {
+            if (! is_string($queueControlStore) || $queueControlStore === '') {
+                $validator->add(path: $path.'.queue_control_store', message: 'must be null or a non-empty string');
+                $queueControlStore = null;
+            } elseif (! in_array($queueControlStore, $centralCacheStores, true)) {
+                $validator->add(path: $path.'.queue_control_store', message: 'must be listed in central_cache_stores');
+                $queueControlStore = null;
+            }
+        }
 
         $rawFacilities = $config['facilities'];
 
@@ -120,6 +134,7 @@ final readonly class TenantOptions implements OptionsFactory
             shared: $shared,
             runtimeProfile: $runtimeProfile,
             databaseSearchPath: $databaseSearchPath,
+            queueControlStore: $queueControlStore,
         );
     }
 

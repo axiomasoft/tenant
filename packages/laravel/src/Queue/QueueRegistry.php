@@ -28,6 +28,9 @@ final readonly class QueueRegistry
 {
     private SecretRef $key;
 
+    /** @var list<SecretRef> */
+    private array $verificationKeys;
+
     /** @var list<string> */
     public array $namespaces;
 
@@ -49,13 +52,23 @@ final readonly class QueueRegistry
      * @param  array<string, array{version: int, refs: list<string>}>  $extensions
      * @param  array<string, HandlerRegistration>  $handlers
      * @param  list<string>  $centralJobs  Exact framework class@method entries, trusted broker only.
+     * @param  list<string>  $verificationKeys  Additional keys accepted during HMAC verification for key rotation.
      */
-    public function __construct(array $namespaces, array $profiles, array $extensions, array $handlers, #[SensitiveParameter] string $key, public ProfileRef $centralProfile, array $centralJobs = [])
-    {
+    public function __construct(
+        array $namespaces,
+        array $profiles,
+        array $extensions,
+        array $handlers,
+        #[SensitiveParameter] string $key,
+        public ProfileRef $centralProfile,
+        array $centralJobs = [],
+        #[SensitiveParameter] array $verificationKeys = [],
+    ) {
         if (strlen($key) < 32) {
             throw new InvalidArgumentException('Queue signing key must be at least 32 bytes');
         }
         $this->key = new SecretRef($key);
+        $this->verificationKeys = self::normalizeVerificationKeys($verificationKeys);
         // Rebuild every declared field by value: readonly arrays can otherwise
         // retain references to mutable host configuration after registration.
         $this->namespaces = self::normalizeStrings($namespaces, 'namespaces');
@@ -63,6 +76,42 @@ final readonly class QueueRegistry
         $this->profiles = self::normalizeProfiles($profiles);
         $this->extensions = self::normalizeExtensions($extensions);
         $this->handlers = self::normalizeHandlers($handlers);
+    }
+
+    /**
+     * @param  array<mixed>  $keys
+     * @return list<SecretRef>
+     */
+    private static function normalizeVerificationKeys(#[SensitiveParameter] array $keys): array
+    {
+        if (! array_is_list($keys)) {
+            throw new InvalidArgumentException('Queue verification keys must be a list of strings');
+        }
+
+        $result = [];
+        foreach ($keys as $candidate) {
+            if (! is_string($candidate) || strlen($candidate) < 32) {
+                throw new InvalidArgumentException('Queue verification keys must be strings of at least 32 bytes');
+            }
+            $result[] = new SecretRef($candidate);
+        }
+
+        return $result;
+    }
+
+    /** @return array<string, mixed> */
+    public function __debugInfo(): array
+    {
+        return [
+            'key' => '[redacted]',
+            'verificationKeys' => sprintf('[%d redacted]', count($this->verificationKeys)),
+            'namespaces' => $this->namespaces,
+            'profiles' => $this->profiles,
+            'extensions' => $this->extensions,
+            'handlers' => array_keys($this->handlers),
+            'centralProfile' => $this->centralProfile,
+            'centralJobs' => $this->centralJobs,
+        ];
     }
 
     /**
@@ -181,6 +230,15 @@ final readonly class QueueRegistry
     public function sign(string $bytes): string
     {
         return hash_hmac('sha256', $bytes, $this->key->reveal());
+    }
+
+    public function verifySignature(string $bytes, string $signature): bool
+    {
+        if (hash_equals($this->sign($bytes), $signature)) {
+            return true;
+        }
+
+        return array_any($this->verificationKeys, fn (SecretRef $verificationKey): bool => hash_equals(hash_hmac('sha256', $bytes, $verificationKey->reveal()), $signature));
     }
 
     public function selection(ContextReference $reference, ?string $handler = null): Selection

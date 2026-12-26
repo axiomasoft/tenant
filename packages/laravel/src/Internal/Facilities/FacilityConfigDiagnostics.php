@@ -17,11 +17,13 @@ final readonly class FacilityConfigDiagnostics
     /** @var list<string> */
     private const array FACILITIES = ['database', 'cache', 'session', 'storage'];
 
+    /** @param list<string> $supportedStorageDrivers */
     public function __construct(
         private Repository $config,
         private TenantOptions $options,
         private bool $allowRewrittenDrivers = false,
         private bool $queueManaged = false,
+        private array $supportedStorageDrivers = ['local'],
     ) {}
 
     /** @return list<DoctorFinding> */
@@ -173,15 +175,17 @@ final readonly class FacilityConfigDiagnostics
     /** @return list<DoctorFinding> */
     private function checkStorage(): array
     {
-        if (! $this->options->facilities->storage || $this->options->storageDriver === 'local') {
+        if (! $this->options->facilities->storage || in_array($this->options->storageDriver, $this->supportedStorageDrivers, true)) {
             return [];
         }
+
+        $allowed = implode(', ', array_map(static fn (string $driver): string => '"'.$driver.'"', $this->supportedStorageDrivers));
 
         return [
             DoctorFinding::error(
                 code: 'tenant.doctor.unsupported_storage_driver',
-                message: sprintf('Configured storage_driver "%s" is unsupported; only "local" is supported.', $this->options->storageDriver),
-                remediation: 'Set tenant.storage_driver to "local" in config/tenant.php.',
+                message: sprintf('Configured storage_driver "%s" is unsupported; supported drivers: %s.', $this->options->storageDriver, $allowed),
+                remediation: sprintf('Register driver "%s" in StorageDriverRegistry or set tenant.storage_driver to a supported driver in config/tenant.php.', $this->options->storageDriver),
                 evidence: ['storage_driver' => $this->options->storageDriver],
             ),
         ];
@@ -252,14 +256,29 @@ final readonly class FacilityConfigDiagnostics
         }
 
         $centralStores = $this->options->centralCacheStores;
+        if ($this->options->queueControlStore !== null) {
+            if ($this->options->queueControlStore === '' || ! in_array($this->options->queueControlStore, $centralStores, true)) {
+                return [
+                    DoctorFinding::error(
+                        code: 'tenant.doctor.invalid_queue_control_cache',
+                        message: sprintf('Configured queue_control_store "%s" must be listed in tenant.central_cache_stores.', $this->options->queueControlStore),
+                        remediation: 'Set tenant.queue_control_store to a store name listed in tenant.central_cache_stores in config/tenant.php.',
+                        evidence: ['queue_control_store' => $this->options->queueControlStore],
+                    ),
+                ];
+            }
+
+            return [];
+        }
+
         $controlStore = $centralStores[0] ?? null;
 
         if (count($centralStores) !== 1 || ! is_string($controlStore) || $controlStore === '') {
             return [
                 DoctorFinding::error(
                     code: 'tenant.doctor.invalid_queue_control_cache',
-                    message: 'Managed queues require exactly one cache store in tenant.central_cache_stores.',
-                    remediation: 'Configure tenant.central_cache_stores with a single central cache store name in config/tenant.php.',
+                    message: 'Managed queues require exactly one cache store in tenant.central_cache_stores or an explicit tenant.queue_control_store.',
+                    remediation: 'Configure tenant.central_cache_stores with a single central cache store name or set tenant.queue_control_store in config/tenant.php.',
                     evidence: ['count' => count($centralStores)],
                 ),
             ];

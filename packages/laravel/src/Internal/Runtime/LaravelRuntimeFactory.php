@@ -20,6 +20,7 @@ use Tenant\Laravel\Configuration\TenantOptions;
 use Tenant\Laravel\Contracts\Facilities\ResourceScope;
 use Tenant\Laravel\Internal\Configuration\FrameworkConfig;
 use Tenant\Laravel\Internal\Facilities\FacilitiesValidator;
+use Tenant\Laravel\Laravel\StorageDriverRegistry;
 use Tenant\Runtime\SafeTenantRuntime;
 
 /** @internal Single owner assembly; facilities are eagerly validated and acyclic. */
@@ -30,7 +31,10 @@ final class LaravelRuntimeFactory
     {
         $configRepo = FrameworkConfig::service($app, 'config', Repository::class);
         $options = FrameworkConfig::service($app, TenantOptions::class, TenantOptions::class);
-        new FacilitiesValidator($configRepo, $options)->assertValid();
+        $storageDrivers = $app->bound(StorageDriverRegistry::class)
+            ? FrameworkConfig::service($app, StorageDriverRegistry::class, StorageDriverRegistry::class)->drivers()
+            : ['local'];
+        new FacilitiesValidator($configRepo, $options, $storageDrivers)->assertValid();
 
         $composition = FacilityComposer::compose($app, $options);
         $observers = $app->bound('tenant.observers') ? $app->make('tenant.observers') : [];
