@@ -14,16 +14,18 @@ use Tenant\Laravel\Internal\Configuration\TenantOptionsLoader;
 #[Internal]
 final readonly class FacilitiesValidator
 {
+    /** @param list<string> $supportedStorageDrivers */
     public function __construct(
         private Repository $config,
         private ?TenantOptions $options = null,
+        private array $supportedStorageDrivers = ['local'],
     ) {}
 
     public function assertValid(): void
     {
         $options = $this->options ?? TenantOptionsLoader::load($this->config);
 
-        if (new FacilityConfigDiagnostics($this->config, $options)->findings() !== []) {
+        if (new FacilityConfigDiagnostics($this->config, $options, supportedStorageDrivers: $this->supportedStorageDrivers)->findings() !== []) {
             throw new TenantFailure('facility_configuration');
         }
     }

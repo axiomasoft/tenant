@@ -18,6 +18,7 @@ use Tenant\Laravel\Enums\RuntimeProfile;
 use Tenant\Laravel\Internal\Configuration\TenantOptionsLoader;
 use Tenant\Laravel\Internal\Facilities\FacilityConfigDiagnostics;
 use Tenant\Laravel\Internal\Queue\QueueConfiguration;
+use Tenant\Laravel\Laravel\StorageDriverRegistry;
 
 /**
  * Read-only diagnostic check for Tenant extensions, central connection, queue commit mode, and facilities.
@@ -31,6 +32,7 @@ final readonly class TenantDoctorCheck implements DoctorCheck
         private ?TenantOptions $options = null,
         private ?Closure $optionsResolver = null,
         private bool $queueManaged = true,
+        private ?StorageDriverRegistry $storageDrivers = null,
     ) {}
 
     #[Override]
@@ -82,6 +84,7 @@ final readonly class TenantDoctorCheck implements DoctorCheck
                 $options,
                 allowRewrittenDrivers: true,
                 queueManaged: $this->queueManaged,
+                supportedStorageDrivers: $this->storageDrivers?->drivers() ?? ['local'],
             )->findings(),
         ];
 

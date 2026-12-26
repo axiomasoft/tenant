@@ -6,16 +6,17 @@ namespace Tenant\Postgres;
 
 use Closure;
 use JsonException;
+use Override;
 use Packman\Attributes\Api;
 use RuntimeException;
-use Tenant\Postgres\Contracts\Lifecycle\RecoveryAnchor;
+use Tenant\Postgres\Contracts\Lifecycle\SnapshotRecoveryAnchor;
 use Tenant\Postgres\Exceptions\RecoveryUnsupported;
 use Tenant\Postgres\Exceptions\RetentionHistoryMissing;
 use Throwable;
 
 /** Keep on independent durable storage, never inside the catalog backup/restore cohort. */
 #[Api(since: '1.0')]
-final readonly class FileRecoveryAnchor implements RecoveryAnchor
+final readonly class FileRecoveryAnchor implements SnapshotRecoveryAnchor
 {
     public function __construct(private string $path) {}
 
@@ -32,15 +33,24 @@ final readonly class FileRecoveryAnchor implements RecoveryAnchor
         return $anchor;
     }
 
+    #[Override]
     public function generation(): string
     {
         return $this->locked(fn (): string => $this->read()['generation']);
     }
 
     /** @return array<string, array<string, mixed>> */
+    #[Override]
     public function entries(): array
     {
         return $this->locked(fn (): array => $this->read()['entries']);
+    }
+
+    /** @return array{generation: string, entries: array<string, array<string, mixed>>} */
+    #[Override]
+    public function snapshot(): array
+    {
+        return $this->locked(fn (): array => $this->read());
     }
 
     /** @param array<string, mixed> $original */

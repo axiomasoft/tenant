@@ -13,7 +13,6 @@ use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Contracts\Http\Kernel as HttpKernelContract;
 use Illuminate\Database\Connection;
 use Illuminate\Database\DatabaseManager;
-use Illuminate\Filesystem\FilesystemManager;
 use Illuminate\Foundation\Http\Kernel as HttpKernel;
 use Illuminate\Session\Middleware\StartSession;
 use Illuminate\Session\SessionManager;
@@ -23,6 +22,7 @@ use Packman\Attributes\Spi;
 use Packman\Attributes\SpiKind;
 use Packman\Foundation\Contracts\PackageRegistrar;
 use Tenant\Laravel\Configuration\TenantOptions;
+use Tenant\Laravel\Contracts\Storage\ResourceStorage;
 use Tenant\Laravel\Enums\RuntimeProfile;
 use Tenant\Laravel\Http\ScopeSessionToResource;
 use Tenant\Laravel\Internal\Cache\GuardedCacheDriver;
@@ -34,7 +34,7 @@ use Tenant\Laravel\Internal\Facilities\GuardedSessionHandler;
 use Tenant\Laravel\Internal\Facilities\NativeSessionHandlerFactory;
 use Tenant\Laravel\Internal\Facilities\SessionGeneration;
 use Tenant\Laravel\Internal\Runtime\LaravelRuntimeFactory;
-use Tenant\Laravel\Internal\Storage\LocalStorage;
+use Tenant\Laravel\Laravel\StorageDriverRegistry;
 use Tenant\Runtime\SafeTenantRuntime;
 
 /**
@@ -46,10 +46,21 @@ final class TenantFacilitiesRegistrar implements PackageRegistrar
     #[Override]
     public function register(Application $app): void
     {
-        $app->scoped('tenant.storage', static fn (Container $app): LocalStorage => new LocalStorage(
-            FrameworkConfig::service($app, 'filesystem', FilesystemManager::class),
-            FrameworkConfig::service($app, SafeTenantRuntime::class, SafeTenantRuntime::class)->guard(),
-            LaravelRuntimeFactory::descriptor($app),
+        $app->singletonIf(StorageDriverRegistry::class, static fn (): StorageDriverRegistry => new StorageDriverRegistry);
+
+        $app->scoped('tenant.storage', static function (Container $container) use ($app): ResourceStorage {
+            $guard = FrameworkConfig::service($container, SafeTenantRuntime::class, SafeTenantRuntime::class)->guard();
+            $scope = LaravelRuntimeFactory::descriptor($container);
+            $options = FrameworkConfig::service($container, TenantOptions::class, TenantOptions::class);
+            $registry = FrameworkConfig::service($container, StorageDriverRegistry::class, StorageDriverRegistry::class);
+
+            return $registry->resolve($options->storageDriver, $app, $scope, $guard);
+        });
+
+        $app->scopedIf(ResourceStorage::class, static fn (Container $container): ResourceStorage => FrameworkConfig::service(
+            $container,
+            'tenant.storage',
+            ResourceStorage::class,
         ));
     }
 

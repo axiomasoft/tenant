@@ -52,7 +52,7 @@ final readonly class ScalarPayload
         } catch (JsonException) {
             throw new TenantFailure('denied');
         }
-        if (! hash_equals($registry->sign($bytes), $raw['signature'])) {
+        if (! $registry->verifySignature($bytes, $raw['signature'])) {
             throw new TenantFailure('denied');
         }
 

@@ -50,6 +50,9 @@ final class TenantQueueRegistrar implements PackageRegistrar
 
             $manager = new ControlQueueManager($app, self::controlCache($container));
             new QueueServiceProvider($app)->registerConnectors($manager);
+            if ($original instanceof QueueManager) {
+                $manager->copyConnectorsFrom($original);
+            }
 
             return $manager;
         });
@@ -68,7 +71,7 @@ final class TenantQueueRegistrar implements PackageRegistrar
             return new RestartCommand(self::controlCache($container));
         });
 
-        $app->singleton(ContextDispatcher::class, static fn (Container $app): LaravelContextDispatcher => new LaravelContextDispatcher(
+        $app->singletonIf(ContextDispatcher::class, static fn (Container $app): LaravelContextDispatcher => new LaravelContextDispatcher(
             FrameworkConfig::service($app, TenantRuntime::class, TenantRuntime::class),
             FrameworkConfig::service($app, ContextCodec::class, ContextCodec::class),
             FrameworkConfig::service($app, QueueRegistry::class, QueueRegistry::class),
@@ -108,6 +111,15 @@ final class TenantQueueRegistrar implements PackageRegistrar
     {
         $options = FrameworkConfig::service($container, TenantOptions::class, TenantOptions::class);
         $names = $options->centralCacheStores;
+
+        if ($options->queueControlStore !== null) {
+            if ($options->queueControlStore === '' || ! in_array($options->queueControlStore, $names, true)) {
+                throw new TenantFailure('facility_configuration');
+            }
+
+            return FrameworkConfig::service($container, 'cache', CacheManager::class)->store($options->queueControlStore);
+        }
+
         $store = $names[0] ?? null;
 
         // Checked before the cache manager resolves a store. TenantOptions itself allows a longer list.

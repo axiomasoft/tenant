@@ -36,7 +36,7 @@ final readonly class LaravelContextDispatcher implements ContextDispatcher
 
     public function freezeCentral(Purpose $purpose): FrozenDispatch
     {
-        return new FrozenDispatch(new ContextReference(['schema' => 'tenant.context/1', 'mode' => IsolationMode::Central->value, 'profileId' => $this->registry->centralProfile->id, 'profileVersion' => $this->registry->centralProfile->version, 'extensions' => []]), $purpose);
+        return new FrozenDispatch(ContextReference::central($this->registry->centralProfile), $purpose);
     }
 
     public function enqueue(FrozenDispatch $intent, object $job): void
@@ -50,6 +50,11 @@ final readonly class LaravelContextDispatcher implements ContextDispatcher
             $this->registry->admit($job->producer, $job->handler, $intent->purpose, $job->data);
         });
         $data = FrozenIntent::payload($intent, $job, $this->codec, $this->registry);
-        $this->queues->connection($job->connection)->push(ScalarHandler::class.'@fire', $data, $job->queue);
+        $connection = $this->queues->connection($job->connection);
+        if ($job->delay !== null) {
+            $connection->later($job->delay, ScalarHandler::class.'@fire', $data, $job->queue);
+        } else {
+            $connection->push(ScalarHandler::class.'@fire', $data, $job->queue);
+        }
     }
 }

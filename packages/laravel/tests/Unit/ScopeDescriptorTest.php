@@ -104,14 +104,18 @@ it('reads scoped and single facets through the profile-specific resource capabil
 it('keeps physical PostgreSQL scope requirements distinct from scoped resource metadata', function (): void {
     $scope = new ScopeDescriptor('a:', '/a', '/b', '/c');
     $physical = new ResourceDescriptor(['driver' => 'pgsql'], 'a:', '/a', '/b', '/c');
+    $otherFacet = new class implements FacetAccess {};
 
     expect(ResourceScopeAccess::fromResolved(scopeDescriptorResolution('laravel-pg-database', ['tenant:database' => $physical])))->toBe($physical)
         ->and(ResourceScopeAccess::fromResolved(scopeDescriptorResolution('laravel-scoped', ['tenant:resource' => $physical])))->toBe($physical)
+        ->and(ResourceScopeAccess::fromResolved(scopeDescriptorResolution('custom-profile', ['tenant:resource' => $scope])))->toBe($scope)
         ->and(fn (): ResourceScope => ResourceScopeAccess::fromResolved(scopeDescriptorResolution('laravel-pg-database', ['tenant:database' => $scope])))
         ->toThrow(TenantFailure::class, 'unsupported_capability')
         ->and(fn (): ResourceScope => ResourceScopeAccess::fromResolved(scopeDescriptorResolution('laravel-scoped', ['tenant:database' => $physical])))
         ->toThrow(OutOfBoundsException::class)
-        ->and(fn (): ResourceScope => ResourceScopeAccess::fromResolved(scopeDescriptorResolution('unregistered', ['tenant:resource' => $scope])))
+        ->and(fn (): ResourceScope => ResourceScopeAccess::fromResolved(scopeDescriptorResolution('unregistered', [])))
+        ->toThrow(UnsupportedProfile::class)
+        ->and(fn (): ResourceScope => ResourceScopeAccess::fromResolved(scopeDescriptorResolution('unregistered', ['tenant:resource' => $otherFacet])))
         ->toThrow(UnsupportedProfile::class);
 });
 

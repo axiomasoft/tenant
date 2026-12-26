@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tenant\Laravel\Internal\Queue;
 
+use Closure;
 use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Contracts\Foundation\Application;
@@ -24,6 +25,15 @@ final class ControlQueueManager extends QueueManager
     public function __construct(Application $app, private readonly Repository $control)
     {
         parent::__construct($app);
+    }
+
+    public function copyConnectorsFrom(QueueManager $source): void
+    {
+        foreach ($source->connectors as $driver => $resolver) {
+            if (is_string($driver) && $resolver instanceof Closure) {
+                $this->addConnector($driver, $resolver);
+            }
+        }
     }
 
     /**

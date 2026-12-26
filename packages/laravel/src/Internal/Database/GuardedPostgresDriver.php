@@ -79,7 +79,11 @@ final readonly class GuardedPostgresDriver
         $input = new BindingVerificationInput($expected, $descriptor);
         $port = DatabaseRoutePolicy::validatePort(array_key_exists('port', $effectiveConfig) ? $effectiveConfig['port'] : 5432);
 
-        $pdo = (new PostgresConnector)->connect([
+        $connector = $this->app->bound(PostgresConnector::class)
+            ? FrameworkConfig::service($this->app, PostgresConnector::class, PostgresConnector::class)
+            : new PostgresConnector;
+
+        $pdo = $connector->connect([
             ...$effectiveConfig,
             'port' => $port,
             'search_path' => $this->options->effectiveDatabaseSearchPath(),

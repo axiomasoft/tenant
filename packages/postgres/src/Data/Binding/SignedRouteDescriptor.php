@@ -216,7 +216,7 @@ final readonly class SignedRouteDescriptor
     }
 
     /** @param array<string, string> $trustedKeys */
-    public function assertTrusted(array $trustedKeys, ?int $now = null): void
+    public function assertTrusted(array $trustedKeys, ?int $now = null, ?SignedRoutePolicy $policy = null): void
     {
         $encodedKey = $trustedKeys[$this->keyId] ?? null;
         if (! is_string($encodedKey) || $encodedKey === '') {
@@ -246,8 +246,13 @@ final readonly class SignedRouteDescriptor
             throw new TemplateIntegrityException('The signed route descriptor signature is invalid.');
         }
 
+        if ($policy !== null && $policy->requireExpiration && $this->expiresAt === null) {
+            throw new TemplateIntegrityException('The signed route descriptor requires an expiration timestamp.');
+        }
+
         $currentTime = $now ?? time();
-        if ($this->expiresAt !== null && $this->expiresAt < $currentTime) {
+        $clockSkew = $policy->clockSkewSeconds ?? 0;
+        if ($this->expiresAt !== null && $this->expiresAt < ($currentTime - $clockSkew)) {
             throw new TemplateIntegrityException('The signed route descriptor has expired.');
         }
     }

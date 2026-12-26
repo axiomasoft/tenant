@@ -32,6 +32,9 @@ final class TargetConnectionRunner
         Closure $work,
         ?Closure $connectionFactory = null,
         ?Closure $onInvalid = null,
+        ?int $connectTimeoutSeconds = null,
+        ?int $lockTimeoutMs = null,
+        ?int $statementTimeoutMs = null,
     ): mixed {
         $catalogConfig = DbRow::configMap($catalog);
         $normalized = PostgresRoute::withConnectionDefaults($route, $catalogConfig);
@@ -42,9 +45,16 @@ final class TargetConnectionRunner
         }
 
         if (PostgresRoute::sameEndpoint($normalized, $catalogConfig, matchDatabase: true, matchUsername: true)) {
-            return $work($catalog);
+            return SessionTimeouts::runOnConnection(
+                $catalog,
+                $lockTimeoutMs,
+                $statementTimeoutMs,
+                $work,
+                restore: true,
+            );
         }
 
+        $normalized = SessionTimeouts::withConnectTimeout($normalized, $connectTimeoutSeconds);
         $target = $connectionFactory !== null
             ? $connectionFactory($normalized, $connectionName)
             : new ConnectionFactory(new Container)->make($normalized, $connectionName);
@@ -54,7 +64,13 @@ final class TargetConnectionRunner
                 throw $fail('Cluster management operation must run outside a transaction.');
             }
 
-            return $work($target);
+            return SessionTimeouts::runOnConnection(
+                $target,
+                $lockTimeoutMs,
+                $statementTimeoutMs,
+                $work,
+                restore: false,
+            );
         } finally {
             $target->disconnect();
         }

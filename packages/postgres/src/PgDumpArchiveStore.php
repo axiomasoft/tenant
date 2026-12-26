@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tenant\Postgres;
 
 use Closure;
+use InvalidArgumentException;
 use Packman\Attributes\Api;
 use RuntimeException;
 use SensitiveParameter;
@@ -23,8 +24,6 @@ final readonly class PgDumpArchiveStore implements ArchiveStore
 {
     private const int MAX_STDERR_BYTES = 65536;
 
-    private const float DEFAULT_TIMEOUT_SECONDS = 300.0;
-
     /** @param Closure(object): array<string, mixed> $managementRoute Trusted owner route, never wire input. */
     public function __construct(
         private string $root,
@@ -32,7 +31,24 @@ final readonly class PgDumpArchiveStore implements ArchiveStore
         #[SensitiveParameter]
         private Closure $managementRoute,
         private string $pgDump,
-    ) {}
+        private int $connectTimeoutSeconds = 10,
+        private int $processTimeoutSeconds = 300,
+        private ?int $lockWaitTimeoutMs = null,
+        private ?int $compressionLevel = null,
+    ) {
+        if ($connectTimeoutSeconds < 1 || $connectTimeoutSeconds > 600) {
+            throw new InvalidArgumentException('pg_dump connect timeout must be between 1 and 600 seconds.');
+        }
+        if ($processTimeoutSeconds < 1 || $processTimeoutSeconds > 86400) {
+            throw new InvalidArgumentException('pg_dump process timeout must be between 1 and 86400 seconds.');
+        }
+        if ($lockWaitTimeoutMs !== null && ($lockWaitTimeoutMs < 1 || $lockWaitTimeoutMs > 3600000)) {
+            throw new InvalidArgumentException('pg_dump lock wait timeout must be between 1 and 3600000 milliseconds.');
+        }
+        if ($compressionLevel !== null && ($compressionLevel < 0 || $compressionLevel > 9)) {
+            throw new InvalidArgumentException('pg_dump compression level must be between 0 and 9.');
+        }
+    }
 
     /** @return array<string, mixed> */
     public function __debugInfo(): array
@@ -42,6 +58,10 @@ final readonly class PgDumpArchiveStore implements ArchiveStore
             'destinationRef' => $this->destinationRef,
             'managementRoute' => '[REDACTED]',
             'pgDump' => $this->pgDump,
+            'connectTimeoutSeconds' => $this->connectTimeoutSeconds,
+            'processTimeoutSeconds' => $this->processTimeoutSeconds,
+            'lockWaitTimeoutMs' => $this->lockWaitTimeoutMs,
+            'compressionLevel' => $this->compressionLevel,
         ];
     }
 
@@ -195,9 +215,19 @@ final readonly class PgDumpArchiveStore implements ArchiveStore
             throw new RuntimeException('pg_dump executable is unavailable.');
         }
 
+        $command = [$executable, '--format=custom', '--no-owner', '--no-privileges'];
+        if ($this->lockWaitTimeoutMs !== null) {
+            $command[] = '--lock-wait-timeout='.$this->lockWaitTimeoutMs;
+        }
+        if ($this->compressionLevel !== null) {
+            $command[] = '--compress='.$this->compressionLevel;
+        }
+        $command[] = '--dbname';
+        $command[] = $databaseName;
+
         $pipes = [];
         $process = proc_open(
-            [$executable, '--format=custom', '--no-owner', '--no-privileges', '--dbname', $databaseName],
+            $command,
             [0 => ['file', '/dev/null', 'r'], 1 => $output, 2 => ['pipe', 'w']],
             $pipes,
             env_vars: $environment,
@@ -211,7 +241,7 @@ final readonly class PgDumpArchiveStore implements ArchiveStore
             stream_set_blocking($stderr, false);
         }
 
-        $deadline = microtime(true) + self::DEFAULT_TIMEOUT_SECONDS;
+        $deadline = microtime(true) + (float) $this->processTimeoutSeconds;
         $capturedBytes = 0;
         $exitCode = -1;
         $timedOut = false;
@@ -305,8 +335,22 @@ final readonly class PgDumpArchiveStore implements ArchiveStore
             || str_contains($password, "\0")) {
             throw new RuntimeException('Archive route credentials are invalid.');
         }
-        $environment = ['PGHOST' => $host, 'PGPORT' => (string) $port, 'PGUSER' => $username, 'PGPASSWORD' => $password, 'PGCONNECT_TIMEOUT' => '10'];
-        foreach (['sslmode' => 'PGSSLMODE', 'sslcert' => 'PGSSLCERT', 'sslkey' => 'PGSSLKEY', 'sslrootcert' => 'PGSSLROOTCERT'] as $option => $variable) {
+        $environment = [
+            'PGHOST' => $host,
+            'PGPORT' => (string) $port,
+            'PGUSER' => $username,
+            'PGPASSWORD' => $password,
+            'PGCONNECT_TIMEOUT' => (string) $this->connectTimeoutSeconds,
+        ];
+        foreach ([
+            'sslmode' => 'PGSSLMODE',
+            'sslcert' => 'PGSSLCERT',
+            'sslkey' => 'PGSSLKEY',
+            'sslrootcert' => 'PGSSLROOTCERT',
+            'sslcrl' => 'PGSSLCRL',
+            'sslpassword' => 'PGSSLPASSWORD',
+            'channel_binding' => 'PGCHANNELBINDING',
+        ] as $option => $variable) {
             if (isset($route[$option])) {
                 if (! is_string($route[$option]) || $route[$option] === '' || preg_match('/[\x00-\x1f\x7f]/', $route[$option]) === 1) {
                     throw new RuntimeException('Archive TLS configuration is invalid.');

@@ -9,6 +9,7 @@ use Illuminate\Database\Connection;
 use Packman\Attributes\Internal;
 use RuntimeException;
 use Tenant\Postgres\Data\Provisioning\ResourceSnapshot;
+use Tenant\Postgres\Enums\CloneStrategy;
 use Tenant\Postgres\Internal\Recovery\PhysicalFence;
 
 /**
@@ -34,6 +35,10 @@ final readonly class TemplateClonePostgreSQLManager
         private ?Closure $assertFence = null,
         private ?array $managementRoute = null,
         private ?Closure $targetConnectionFactory = null,
+        private CloneStrategy $cloneStrategy = CloneStrategy::WalLog,
+        private ?int $connectTimeoutSeconds = null,
+        private ?int $lockTimeoutMs = null,
+        private ?int $statementTimeoutMs = null,
     ) {}
 
     public function createOrVerify(ResourceSnapshot $snapshot, string $templateDatabase): bool
@@ -82,7 +87,7 @@ final readonly class TemplateClonePostgreSQLManager
 
                     // No automatic CREATE retry: a lost connection may conceal a committed DDL.
                     $assertFences();
-                    $targetPdo->exec('CREATE DATABASE '.PostgresIdentifier::quote($snapshot->databaseName).' TEMPLATE '.PostgresIdentifier::quote($templateDatabase).' STRATEGY WAL_LOG');
+                    $targetPdo->exec('CREATE DATABASE '.PostgresIdentifier::quote($snapshot->databaseName).' TEMPLATE '.PostgresIdentifier::quote($templateDatabase).' STRATEGY '.$this->cloneStrategy->value);
                     $assertFences();
                     ($this->stampNewBinding)($snapshot);
                     $assertFences();
@@ -127,7 +132,13 @@ final readonly class TemplateClonePostgreSQLManager
     private function withTargetConnection(Closure $work): mixed
     {
         if ($this->managementRoute === null) {
-            return $work($this->connection);
+            return SessionTimeouts::runOnConnection(
+                $this->connection,
+                $this->lockTimeoutMs,
+                $this->statementTimeoutMs,
+                $work,
+                restore: true,
+            );
         }
 
         return TargetConnectionRunner::run(
@@ -136,6 +147,9 @@ final readonly class TemplateClonePostgreSQLManager
             'tenant-pg-cluster-clone',
             $work,
             connectionFactory: $this->targetConnectionFactory,
+            connectTimeoutSeconds: $this->connectTimeoutSeconds,
+            lockTimeoutMs: $this->lockTimeoutMs,
+            statementTimeoutMs: $this->statementTimeoutMs,
         );
     }
 

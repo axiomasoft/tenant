@@ -10,6 +10,7 @@ use Illuminate\Support\Str;
 use Packman\Attributes\Internal;
 use Tenant\Postgres\Admission;
 use Tenant\Postgres\Contracts\Lifecycle\RecoveryAnchor;
+use Tenant\Postgres\Contracts\Provisioning\TemplateIntegrityVerifier as TemplateIntegrityVerifierContract;
 use Tenant\Postgres\Data\Provisioning\ClaimRequest;
 use Tenant\Postgres\Data\Provisioning\ResourceSnapshot;
 use Tenant\Postgres\Enums\ObservedEffect;
@@ -35,8 +36,18 @@ use Throwable;
 #[Internal]
 final readonly class ProvisionJournal
 {
+    private ?TemplateIntegrityVerifier $accountIntegrity;
+
     /** @param Closure(ResourceSnapshot): void $verifyBinding */
-    public function __construct(private Connection $connection, private TemplateIntegrityVerifier $integrity, private Closure $verifyBinding, private ?RecoveryAnchor $anchor = null) {}
+    public function __construct(
+        private Connection $connection,
+        private TemplateIntegrityVerifierContract $integrity,
+        private Closure $verifyBinding,
+        private ?RecoveryAnchor $anchor = null,
+        ?TemplateIntegrityVerifier $accountIntegrity = null,
+    ) {
+        $this->accountIntegrity = $accountIntegrity ?? ($integrity instanceof TemplateIntegrityVerifier ? $integrity : null);
+    }
 
     public function register(ProvisionIntent $intent, OperationKey $key, ResourceSnapshot $snapshot, string $templateDatabase, Admission $admission): OperationReceipt
     {
@@ -153,7 +164,7 @@ final readonly class ProvisionJournal
         $admission->assertAllowed('query', DbRow::str($row, 'host_intent_ref'));
         if (DbRow::str($row, 'status') === OperationStatus::Succeeded->value) {
             $this->verifyTemplate($row);
-            $this->integrity->verifyAccount($this->snapshot($row));
+            $this->accountIntegrity?->verifyAccount($this->snapshot($row));
             ($this->verifyBinding)($this->snapshot($row));
         }
 
@@ -199,7 +210,7 @@ final readonly class ProvisionJournal
             if ($status === OperationStatus::Succeeded->value) {
                 $fence();
                 $this->verifyTemplate($r);
-                $this->integrity->verifyAccount($this->snapshot($r));
+                $this->accountIntegrity?->verifyAccount($this->snapshot($r));
                 ($this->verifyBinding)($this->snapshot($r));
                 $fence();
 
@@ -211,7 +222,7 @@ final readonly class ProvisionJournal
             try {
                 $fence();
                 $this->verifyTemplate($r);
-                $this->integrity->verifyAccount($this->snapshot($r));
+                $this->accountIntegrity?->verifyAccount($this->snapshot($r));
                 ($this->verifyBinding)($this->snapshot($r));
                 $fence();
             } catch (Throwable) {

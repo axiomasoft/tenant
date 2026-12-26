@@ -7,15 +7,16 @@ namespace Tenant\Postgres\Internal\Lifecycle;
 use Closure;
 use DateTimeImmutable;
 use Illuminate\Database\Connection;
+use Illuminate\Database\Connectors\ConnectionFactory;
 use Illuminate\Support\Str;
 use Packman\Attributes\Internal;
 use Tenant\Exceptions\Context\ContextUnavailable;
 use Tenant\Exceptions\Verification\StaleIncarnation;
 use Tenant\Postgres\Admission;
 use Tenant\Postgres\ArchiveManifest;
+use Tenant\Postgres\Contracts\Binding\ClusterRouteResolver;
 use Tenant\Postgres\Contracts\Lifecycle\ArchiveStore;
 use Tenant\Postgres\Contracts\Lifecycle\RecoveryAnchor;
-use Tenant\Postgres\Data\Binding\ClusterRouteCatalog;
 use Tenant\Postgres\DeleteIntent;
 use Tenant\Postgres\Enums\ExportState;
 use Tenant\Postgres\Enums\ObservedEffect;
@@ -63,10 +64,15 @@ final readonly class LifecycleJournal
         ?RecoveryAnchor $anchor = null,
         private ?Closure $policy = null,
         ?Closure $checkpoint = null,
-        ?ClusterRouteCatalog $clusters = null,
+        ?ClusterRouteResolver $clusters = null,
+        private bool $forceDropOnDelete = false,
+        ?ConnectionFactory $connectionFactory = null,
+        ?int $connectTimeoutSeconds = null,
+        ?int $lockTimeoutMs = null,
+        ?int $statementTimeoutMs = null,
     ) {
         $this->operations = new LifecycleOperations($connection, $anchor, $checkpoint);
-        $this->targets = new ClusterTargets($connection, $clusters);
+        $this->targets = new ClusterTargets($connection, $clusters, $connectionFactory, $connectTimeoutSeconds, $lockTimeoutMs, $statementTimeoutMs);
         $this->fences = new DualFence($connection, $this->targets);
         $this->archiveVerifier = new ArchiveVerifier($this->operations, $archives);
     }
@@ -390,7 +396,11 @@ final readonly class LifecycleJournal
             // Direct pinned PDO: Illuminate must never reconnect/retry a lost DDL reply.
             $pdo = $target->getPdo();
             $fence();
-            $pdo->exec('DROP DATABASE '.PostgresIdentifier::quote($rDatabaseName));
+            $dropSql = 'DROP DATABASE '.PostgresIdentifier::quote($rDatabaseName);
+            if ($this->forceDropOnDelete) {
+                $dropSql .= ' WITH (FORCE)';
+            }
+            $pdo->exec($dropSql);
             $this->operations->checkpoint('after-drop', $r);
             $this->guard($r, $fence);
             if ($this->targets->databaseOn($target, $rDatabaseName) !== null) {

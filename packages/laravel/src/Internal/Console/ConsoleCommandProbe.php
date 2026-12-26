@@ -23,21 +23,33 @@ final class ConsoleCommandProbe
         'list',
     ];
 
-    public static function isDiagnosticCommand(Application $app): bool
-    {
+    /**
+     * @param  list<string>|null  $argv
+     * @param  list<string>  $extraDiagnosticCommands
+     */
+    public static function isDiagnosticCommand(
+        Application $app,
+        ?array $argv = null,
+        array $extraDiagnosticCommands = [],
+    ): bool {
         if (! $app->runningInConsole()) {
             return false;
         }
 
-        $command = self::consoleCommandName();
+        $command = self::consoleCommandName($argv);
+        if ($command === null) {
+            return false;
+        }
 
-        return $command !== null && in_array($command, self::DIAGNOSTIC_COMMANDS, true);
+        return in_array($command, self::DIAGNOSTIC_COMMANDS, true)
+            || in_array($command, $extraDiagnosticCommands, true);
     }
 
-    private static function consoleCommandName(): ?string
+    /** @param list<string>|null $argv */
+    private static function consoleCommandName(?array $argv = null): ?string
     {
         try {
-            $tokens = new ArgvInput()->getRawTokens();
+            $tokens = new ArgvInput($argv)->getRawTokens();
         } catch (Throwable) {
             return null;
         }

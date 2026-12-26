@@ -99,6 +99,18 @@
                     },
                     "additionalProperties": false
                 },
+                "queue_control_store": {
+                    "oneOf": [
+                        {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "default": null
+                },
                 "runtime_profile": {
                     "type": "string",
                     "enum": [

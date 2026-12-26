@@ -32,4 +32,14 @@ final readonly class ClaimWithPool
             return $this->claims->claim($intent, $key, $admission);
         }
     }
+
+    public function fill(ProvisionIntent $intent, OperationKey $key, Admission $admission): OperationReceipt
+    {
+        return $this->pool->fill($intent, $key, $admission);
+    }
+
+    public function leastLoadedCluster(int $templateVersion): ?string
+    {
+        return $this->pool->leastLoadedCluster($templateVersion);
+    }
 }

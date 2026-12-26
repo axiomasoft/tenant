@@ -41,6 +41,16 @@ final readonly class FacetBindings
         return $snapshot;
     }
 
+    public function has(CapabilityId $id): bool
+    {
+        return isset($this->facets[$id->id]);
+    }
+
+    public function get(CapabilityId $id): ?FacetAccess
+    {
+        return $this->facets[$id->id] ?? null;
+    }
+
     public function require(CapabilityId $id): FacetAccess
     {
         return $this->facets[$id->id] ?? throw new OutOfBoundsException('Unsupported capability');

@@ -17,12 +17,14 @@ use Tenant\Data\Verification\VerifiedBinding;
 use Tenant\Exceptions\Verification\BindingMismatch;
 use Tenant\Postgres\Data\Binding\PhysicalAccess;
 use Tenant\Postgres\Data\Binding\SignedRouteDescriptor;
+use Tenant\Postgres\Data\Binding\SignedRoutePolicy;
 use Tenant\Postgres\Internal\Binding\PostgresBindingChecks;
 use Tenant\Postgres\Internal\Database\PostgresRoute;
 use Throwable;
 
 use function array_key_exists;
 use function hash_equals;
+use function is_string;
 use function time;
 
 /**
@@ -43,6 +45,7 @@ final readonly class RuntimePostgresBindingVerifier implements RuntimeConnection
         private ?Closure $connector = null,
         private ?Closure $clock = null,
         private Closure|string|null $expectedRecoveryGeneration = null,
+        private ?SignedRoutePolicy $policy = null,
     ) {}
 
     #[Override]
@@ -121,11 +124,18 @@ final readonly class RuntimePostgresBindingVerifier implements RuntimeConnection
         }
 
         $now = $this->clock !== null ? ($this->clock)() : time();
-        $signedRoute->assertTrusted($this->trustedKeys, $now);
+        $signedRoute->assertTrusted($this->trustedKeys, $now, $this->policy);
 
         $rawRoute = $input->access->route;
         if (! PostgresRoute::isDirect($rawRoute) || array_key_exists('server_options', $rawRoute)) {
             throw new RuntimeException('Runtime route must be direct and non-persistent without server_options.');
+        }
+
+        if ($this->policy !== null && $this->policy->minimumSslMode !== null) {
+            $sslMode = isset($rawRoute['sslmode']) && is_string($rawRoute['sslmode']) ? $rawRoute['sslmode'] : null;
+            if (! $this->policy->meetsMinimumSslMode($sslMode)) {
+                throw new RuntimeException('Runtime route TLS sslmode does not satisfy SignedRoutePolicy.');
+            }
         }
 
         if (! $signedRoute->matchesRoute($rawRoute)) {

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tenant\Laravel\Internal\Facilities;
 
 use Closure;
+use OutOfBoundsException;
 use Packman\Attributes\Internal;
 use Tenant\Contracts\Context\FacetAccess;
 use Tenant\Contracts\Runtime\PhaseContext;
@@ -19,7 +20,7 @@ use Tenant\Laravel\Contracts\Facilities\ResourceScope;
 use Tenant\Laravel\Data\ResourceDescriptor;
 use Tenant\Laravel\Enums\RuntimeProfile;
 
-/** Selects exactly the facet advertised by the active Laravel profile. */
+/** Selects the facet advertised by the active Laravel profile or a custom profile's resource capability. */
 #[Internal]
 final class ResourceScopeAccess
 {
@@ -37,12 +38,27 @@ final class ResourceScopeAccess
     private static function resolve(ContextState $state, Closure $require): ResourceScope
     {
         $profile = $state->context?->profile->id ?? throw new ScopeRequired;
-        $capability = match ($profile) {
+        $known = match ($profile) {
             RuntimeProfile::PgDatabase->value => 'tenant:database',
             RuntimeProfile::Scoped->value, ProfileRef::single()->id => 'tenant:resource',
-            default => throw new UnsupportedProfile,
+            default => null,
         };
-        $scope = $require(new CapabilityId($capability));
+
+        if ($known === null) {
+            try {
+                $scope = $require(new CapabilityId('tenant:resource'));
+            } catch (OutOfBoundsException $failure) {
+                throw new UnsupportedProfile([$failure]);
+            }
+            if (! $scope instanceof ResourceScope) {
+                throw new UnsupportedProfile;
+            }
+            ResourceScopeValidation::assertValid($scope->prefix, $scope->durableRoot, $scope->ephemeralRoot, $scope->sessionRoot);
+
+            return $scope;
+        }
+
+        $scope = $require(new CapabilityId($known));
         if (! $scope instanceof ResourceScope || ($profile === RuntimeProfile::PgDatabase->value && ! $scope instanceof ResourceDescriptor)) {
             throw new TenantFailure('unsupported_capability');
         }

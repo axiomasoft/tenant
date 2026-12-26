@@ -29,6 +29,7 @@ use Tenant\Laravel\Internal\Configuration\TenantOptionsLoader;
 use Tenant\Laravel\Internal\Console\ConsoleCommandProbe;
 use Tenant\Laravel\Internal\Facilities\SessionGeneration;
 use Tenant\Laravel\Internal\Runtime\LaravelRuntimeFactory;
+use Tenant\Laravel\Laravel\StorageDriverRegistry;
 use Tenant\Laravel\Laravel\TenantLaravelExtension;
 use Tenant\Laravel\Queue\QueueRegistry;
 use Tenant\Runtime\SafeTenantRuntime;
@@ -91,7 +92,7 @@ final class TenantRuntimeRegistrar implements PackageRegistrar
             FrameworkConfig::service($app, TenantRuntime::class, TenantRuntime::class),
         ));
 
-        $app->singleton(ContextCodec::class, static fn (): JsonContextCodec => new JsonContextCodec);
+        $app->singletonIf(ContextCodec::class, static fn (): JsonContextCodec => new JsonContextCodec);
 
         $app->singleton(TenantDoctorCheck::class, static fn (Container $app): TenantDoctorCheck => new TenantDoctorCheck(
             FrameworkConfig::service($app, 'config', Repository::class),
@@ -100,6 +101,9 @@ final class TenantRuntimeRegistrar implements PackageRegistrar
                 : null,
             static fn (): TenantOptions => FrameworkConfig::service($app, TenantOptions::class, TenantOptions::class),
             queueManaged: $app->bound(QueueRegistry::class),
+            storageDrivers: $app->bound(StorageDriverRegistry::class)
+                ? FrameworkConfig::service($app, StorageDriverRegistry::class, StorageDriverRegistry::class)
+                : null,
         ));
 
         $app->singletonIf(TenantLaravelExtension::class);
