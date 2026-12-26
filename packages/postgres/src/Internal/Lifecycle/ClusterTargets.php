@@ -41,34 +41,54 @@ final readonly class ClusterTargets
 
     public function assertSafeToDrop(Connection $target, string $databaseName, string $liveOid): void
     {
-        $db = $this->databaseOn($target, $databaseName);
-        if ($db === null) {
+        if (! PostgresIdentifier::isValid($databaseName)) {
+            throw new ClaimUnavailable('Invalid physical identifier.');
+        }
+
+        $row = $target->selectOne(<<<'SQL'
+            SELECT
+                d.oid AS oid,
+                d.datistemplate AS datistemplate,
+                pg_catalog.current_database() AS current_db,
+                EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_prepared_xacts WHERE database = ?
+                ) AS has_prepared_xacts,
+                EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_replication_slots WHERE datoid = d.oid OR database = ?
+                ) AS has_replication_slots,
+                EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_subscription WHERE subdbid = d.oid
+                ) AS has_subscriptions
+            FROM pg_catalog.pg_database AS d
+            WHERE d.datname = ?
+            SQL, [$databaseName, $databaseName, $databaseName]);
+
+        if (! is_object($row)) {
             throw new ClaimUnavailable('Original database disappeared before safety checks.');
         }
 
-        $oidRaw = DbRow::raw($db, 'oid');
+        $oidRaw = DbRow::raw($row, 'oid');
         if ((! is_int($oidRaw) && ! is_string($oidRaw)) || (string) $oidRaw !== $liveOid) {
             throw new ClaimUnavailable('Original database OID changed before DROP.');
         }
 
-        if (DbRow::bool($db, 'datistemplate')) {
+        if (DbRow::bool($row, 'datistemplate')) {
             throw new ResourceQuarantined('Refusing to drop a template database.');
         }
 
-        $current = $target->selectOne('SELECT current_database() AS name');
-        if (is_object($current) && DbRow::optStr($current, 'name') === $databaseName) {
+        if (DbRow::optStr($row, 'current_db') === $databaseName) {
             throw new ResourceQuarantined('Refusing to drop the active management database.');
         }
 
-        if ($target->selectOne('SELECT 1 AS present FROM pg_catalog.pg_prepared_xacts WHERE database = ? LIMIT 1', [$databaseName]) !== null) {
+        if (DbRow::bool($row, 'has_prepared_xacts')) {
             throw new ResourceQuarantined('Refusing to drop database with open prepared transactions.');
         }
 
-        if ($target->selectOne('SELECT 1 AS present FROM pg_catalog.pg_replication_slots WHERE datoid = CAST(? AS oid) OR database = ? LIMIT 1', [$liveOid, $databaseName]) !== null) {
+        if (DbRow::bool($row, 'has_replication_slots')) {
             throw new ResourceQuarantined('Refusing to drop database with active replication slots.');
         }
 
-        if ($target->selectOne('SELECT 1 AS present FROM pg_catalog.pg_subscription WHERE subdbid = CAST(? AS oid) LIMIT 1', [$liveOid]) !== null) {
+        if (DbRow::bool($row, 'has_subscriptions')) {
             throw new ResourceQuarantined('Refusing to drop database with active logical replication subscriptions.');
         }
     }

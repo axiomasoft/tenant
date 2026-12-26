@@ -60,10 +60,39 @@ final readonly class TemplateIntegrityVerifier implements TemplateIntegrityVerif
         ]);
     }
 
+    public function findReadyTemplateId(int $version): string
+    {
+        $identity = $this->db()->table('tenant_pg_templates')
+            ->where('status', 'ready')
+            ->where('version', $version)
+            ->first(['id']);
+        if ($identity === null) {
+            throw new TemplateIntegrityException('The requested template is unavailable.');
+        }
+
+        return DatabaseValue::text($identity->id);
+    }
+
     /** @return stdClass */
     public function assertCurrent(int $version, ?string $clusterId = null): object
     {
         return $this->verify(templateId: null, version: $version, clusterId: $clusterId);
+    }
+
+    public function assertAccountMatchesTemplate(ResourceSnapshot $account, stdClass $verifiedTemplate): void
+    {
+        $expectedHash = DbRow::raw($verifiedTemplate, 'schema_hash');
+        if (! is_string($expectedHash)) {
+            throw new TemplateIntegrityException('The requested template has no trusted schema hash.');
+        }
+        $actualHash = $this->actualHashForDatabase(
+            database: $account->databaseName,
+            clusterId: $account->clusterId,
+        );
+
+        if ($actualHash !== $expectedHash) {
+            throw new TemplateIntegrityException('The account database no longer matches its trusted template schema.');
+        }
     }
 
     public function assertAccount(object $account): object

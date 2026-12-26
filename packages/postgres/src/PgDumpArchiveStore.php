@@ -104,7 +104,8 @@ final readonly class PgDumpArchiveStore implements ArchiveStore
             }
 
             $sha256 = hash_file('sha256', $tmp);
-            $sizeBytes = filesize($tmp);
+            $tmpStat = stat($tmp);
+            $sizeBytes = is_array($tmpStat) ? $tmpStat['size'] : false;
             if (! is_string($sha256) || ! is_int($sizeBytes)) {
                 throw new RuntimeException('Archive integrity computation failed.');
             }
@@ -151,7 +152,7 @@ final readonly class PgDumpArchiveStore implements ArchiveStore
             } finally {
                 fclose($directory);
             }
-            if (! $this->verify($manifest)) {
+            if (! $this->verifyCommittedWrite($manifest, $path, $tmpStat)) {
                 throw new ArchiveUnverified('archive_unverified');
             }
 
@@ -172,23 +173,7 @@ final readonly class PgDumpArchiveStore implements ArchiveStore
 
     public function verify(ArchiveManifest $manifest): bool
     {
-        try {
-            $this->directory();
-            $path = $this->path($manifest->exportId);
-            clearstatcache(true, $path);
-            if ($manifest->destinationRef !== $this->destinationRef || is_link($path) || is_link($path.'.manifest') || ! is_file($path) || ! is_readable($path) || ! is_file($path.'.manifest') || ! is_readable($path.'.manifest')) {
-                return false;
-            }
-
-            $actualSha = hash_file('sha256', $path);
-
-            return get_object_vars($this->recoverManifest($manifest->exportId)) === get_object_vars($manifest)
-                && filesize($path) === $manifest->sizeBytes
-                && is_string($actualSha)
-                && hash_equals($manifest->sha256, $actualSha);
-        } catch (Throwable) {
-            return false;
-        }
+        return $this->verifyWithManifest($manifest, null);
     }
 
     public function recover(string $exportId): ?ArchiveManifest
@@ -201,7 +186,70 @@ final readonly class PgDumpArchiveStore implements ArchiveStore
         }
         $manifest = $this->recoverManifest($exportId);
 
-        return $manifest->exportId === $exportId && $this->verify($manifest) ? $manifest : null;
+        return $manifest->exportId === $exportId && $this->verifyWithManifest($manifest, $manifest) ? $manifest : null;
+    }
+
+    /** @param array<int|string, int> $expectedStat */
+    private function verifyCommittedWrite(ArchiveManifest $manifest, string $path, array $expectedStat): bool
+    {
+        try {
+            $this->directory();
+            $manifestPath = $path.'.manifest';
+            clearstatcache(true, $path);
+            clearstatcache(true, $manifestPath);
+            if ($manifest->destinationRef !== $this->destinationRef
+                || is_link($path)
+                || is_link($manifestPath)
+                || ! is_file($path)
+                || ! is_readable($path)
+                || ! is_file($manifestPath)
+                || ! is_readable($manifestPath)) {
+                return false;
+            }
+
+            $committedStat = stat($path);
+            if (! is_array($committedStat)
+                || $committedStat['dev'] !== $expectedStat['dev']
+                || $committedStat['ino'] !== $expectedStat['ino']
+                || $committedStat['size'] !== $manifest->sizeBytes) {
+                return false;
+            }
+
+            return get_object_vars($this->recoverManifest($manifest->exportId)) === get_object_vars($manifest);
+        } catch (Throwable) {
+            return false;
+        }
+    }
+
+    private function verifyWithManifest(ArchiveManifest $manifest, ?ArchiveManifest $loadedManifest): bool
+    {
+        try {
+            $this->directory();
+            $path = $this->path($manifest->exportId);
+            $manifestPath = $path.'.manifest';
+            clearstatcache(true, $path);
+            clearstatcache(true, $manifestPath);
+            if ($manifest->destinationRef !== $this->destinationRef
+                || is_link($path)
+                || is_link($manifestPath)
+                || ! is_file($path)
+                || ! is_readable($path)
+                || ! is_file($manifestPath)
+                || ! is_readable($manifestPath)) {
+                return false;
+            }
+
+            $persisted = $loadedManifest ?? $this->recoverManifest($manifest->exportId);
+            if (get_object_vars($persisted) !== get_object_vars($manifest) || filesize($path) !== $manifest->sizeBytes) {
+                return false;
+            }
+
+            $actualSha = hash_file('sha256', $path);
+
+            return is_string($actualSha) && hash_equals($manifest->sha256, $actualSha);
+        } catch (Throwable) {
+            return false;
+        }
     }
 
     /**

@@ -8,22 +8,14 @@ use InvalidArgumentException;
 use Packman\Attributes\Api;
 use SensitiveParameter;
 use Tenant\Postgres\Exceptions\Provisioning\TemplateIntegrityException;
+use Tenant\Postgres\Internal\Binding\SignedRouteVerifier;
 use Tenant\Postgres\Internal\Crypto\Base64Url;
 use Tenant\Postgres\Internal\Database\PostgresRoute;
 
 use function is_int;
 use function is_string;
-use function json_encode;
-use function ksort;
 use function sodium_crypto_sign_detached;
-use function sodium_crypto_sign_verify_detached;
 use function sodium_memzero;
-use function time;
-
-use const JSON_THROW_ON_ERROR;
-use const JSON_UNESCAPED_SLASHES;
-use const JSON_UNESCAPED_UNICODE;
-use const SORT_STRING;
 
 /**
  * Ed25519-signed route descriptor enabling zero-central-SQL runtime binding verification.
@@ -223,38 +215,8 @@ final readonly class SignedRouteDescriptor
             throw new TemplateIntegrityException('The signed route descriptor key is not trusted.');
         }
 
-        $publicKey = Base64Url::decode($encodedKey, 'Invalid base64url encoding in signed route descriptor.');
-        $signature = Base64Url::decode($this->signature, 'Invalid base64url encoding in signed route descriptor.');
-        if (strlen($publicKey) !== SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES || strlen($signature) !== SODIUM_CRYPTO_SIGN_BYTES) {
-            throw new TemplateIntegrityException('The signed route descriptor has malformed cryptographic bytes.');
-        }
-
-        $payload = self::canonicalPayload(
-            $this->resourceRef,
-            $this->incarnation,
-            $this->routeRevision,
-            $this->recoveryGeneration,
-            $this->clusterId,
-            $this->host,
-            $this->port,
-            $this->database,
-            $this->keyId,
-            $this->expiresAt,
-        );
-
-        if (! sodium_crypto_sign_verify_detached($signature, self::DOMAIN_PREFIX.$payload, $publicKey)) {
-            throw new TemplateIntegrityException('The signed route descriptor signature is invalid.');
-        }
-
-        if ($policy !== null && $policy->requireExpiration && $this->expiresAt === null) {
-            throw new TemplateIntegrityException('The signed route descriptor requires an expiration timestamp.');
-        }
-
-        $currentTime = $now ?? time();
-        $clockSkew = $policy->clockSkewSeconds ?? 0;
-        if ($this->expiresAt !== null && $this->expiresAt < ($currentTime - $clockSkew)) {
-            throw new TemplateIntegrityException('The signed route descriptor has expired.');
-        }
+        $publicKey = SignedRouteVerifier::decodePublicKey($encodedKey);
+        SignedRouteVerifier::assertTrustedWithRawKey($this, $publicKey, $now, $policy);
     }
 
     /** @param array<string, mixed> $route */
@@ -302,24 +264,17 @@ final readonly class SignedRouteDescriptor
         string $keyId,
         ?int $expiresAt,
     ): string {
-        $fields = [
-            'cluster_id' => $clusterId,
-            'database' => $database,
-            'host' => $host,
-            'incarnation' => $incarnation,
-            'key_id' => $keyId,
-            'port' => $port,
-            'recovery_generation' => $recoveryGeneration,
-            'resource_ref' => $resourceRef,
-            'route_revision' => $routeRevision,
-        ];
-
-        if ($expiresAt !== null) {
-            $fields['expires_at'] = $expiresAt;
-        }
-
-        ksort($fields, SORT_STRING);
-
-        return json_encode($fields, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        return SignedRouteVerifier::canonicalPayload(
+            $resourceRef,
+            $incarnation,
+            $routeRevision,
+            $recoveryGeneration,
+            $clusterId,
+            $host,
+            $port,
+            $database,
+            $keyId,
+            $expiresAt,
+        );
     }
 }

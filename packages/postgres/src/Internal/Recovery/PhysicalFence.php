@@ -78,16 +78,27 @@ final readonly class PhysicalFence
             throw new OperationUnknown('Physical operation requires a nontransactional session.');
         }
         $pdo = $this->connection->getPdo();
-        $pid = DbRow::raw(DbRow::expect($this->connection->selectOne('SELECT pg_backend_pid() AS pid')), 'pid');
-        $acquired = DbRow::raw(DbRow::expect($this->connection->selectOne('SELECT pg_try_advisory_lock(hashtextextended(?,0)) AS locked', [$key])), 'locked');
+        $acquiredRow = DbRow::expect($this->connection->selectOne(
+            'SELECT pg_backend_pid() AS pid, pg_try_advisory_lock(hashtextextended(?,0)) AS locked',
+            [$key],
+        ));
+        $pid = DbRow::raw($acquiredRow, 'pid');
+        $acquired = DbRow::raw($acquiredRow, 'locked');
         if (! in_array($acquired, [true, 't', 1], true)) {
             throw new ResourceQuarantined('Physical target is fenced by another backend.');
         }
         $fence = function () use ($pdo, $pid, $key): void {
-            if ($this->connection->getPdo() !== $pdo || DbRow::raw(DbRow::expect($this->connection->selectOne('SELECT pg_backend_pid() AS pid')), 'pid') !== $pid) {
+            if ($this->connection->getPdo() !== $pdo) {
                 throw new OperationUnknown('Physical session lost; outcome unknown.');
             }
-            if (! self::isAdvisoryLockHeld($this->connection, $key)) {
+            $check = DbRow::expect($this->connection->selectOne(
+                "SELECT pg_backend_pid() AS pid, EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' AND pid=pg_backend_pid() AND granted AND objsubid=1 AND classid=((hashtextextended(?,0) >> 32) & 4294967295)::oid AND objid=(hashtextextended(?,0) & 4294967295)::oid) AS held",
+                [$key, $key],
+            ));
+            if (DbRow::raw($check, 'pid') !== $pid) {
+                throw new OperationUnknown('Physical session lost; outcome unknown.');
+            }
+            if (! in_array(DbRow::raw($check, 'held'), [true, 't', 1], true)) {
                 throw new OperationUnknown('Physical fence lost; outcome unknown.');
             }
         };
@@ -101,6 +112,75 @@ final readonly class PhysicalFence
                     $this->connection->select('SELECT pg_advisory_unlock(hashtextextended(?,0))', [$key]);
                 }
             } catch (Throwable) {
+            }
+        }
+    }
+
+    /**
+     * Iteratively acquire multiple session advisory locks on one backend without recursion.
+     *
+     * @template T
+     *
+     * @param  list<string>  $keys
+     * @param  Closure(): T  $work
+     * @return T
+     */
+    public function runKeys(array $keys, Closure $work): mixed
+    {
+        if ($keys === []) {
+            return $work();
+        }
+        if ($this->connection->transactionLevel() !== 0) {
+            throw new OperationUnknown('Physical operation requires a nontransactional session.');
+        }
+
+        $pdo = $this->connection->getPdo();
+        $pid = null;
+        $acquired = [];
+
+        try {
+            foreach ($keys as $key) {
+                $row = DbRow::expect($this->connection->selectOne(
+                    'SELECT pg_backend_pid() AS pid, pg_try_advisory_lock(hashtextextended(?,0)) AS locked',
+                    [$key],
+                ));
+                $currentPid = DbRow::raw($row, 'pid');
+                if ($pid === null) {
+                    $pid = $currentPid;
+                } elseif ($this->connection->getPdo() !== $pdo || $currentPid !== $pid) {
+                    throw new OperationUnknown('Physical session lost; outcome unknown.');
+                }
+                if (! in_array(DbRow::raw($row, 'locked'), [true, 't', 1], true)) {
+                    throw new ResourceQuarantined('Physical target is fenced by another backend.');
+                }
+                $acquired[] = $key;
+            }
+
+            foreach ($acquired as $key) {
+                if ($this->connection->getPdo() !== $pdo) {
+                    throw new OperationUnknown('Physical session lost; outcome unknown.');
+                }
+                $check = DbRow::expect($this->connection->selectOne(
+                    "SELECT pg_backend_pid() AS pid, EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' AND pid=pg_backend_pid() AND granted AND objsubid=1 AND classid=((hashtextextended(?,0) >> 32) & 4294967295)::oid AND objid=(hashtextextended(?,0) & 4294967295)::oid) AS held",
+                    [$key, $key],
+                ));
+                if (DbRow::raw($check, 'pid') !== $pid) {
+                    throw new OperationUnknown('Physical session lost; outcome unknown.');
+                }
+                if (! in_array(DbRow::raw($check, 'held'), [true, 't', 1], true)) {
+                    throw new OperationUnknown('Physical fence lost; outcome unknown.');
+                }
+            }
+
+            return $work();
+        } finally {
+            foreach (array_reverse($acquired) as $key) {
+                try {
+                    if ($this->connection->getPdo() === $pdo) {
+                        $this->connection->select('SELECT pg_advisory_unlock(hashtextextended(?,0))', [$key]);
+                    }
+                } catch (Throwable) {
+                }
             }
         }
     }

@@ -36,21 +36,21 @@ final readonly class FileRecoveryAnchor implements SnapshotRecoveryAnchor
     #[Override]
     public function generation(): string
     {
-        return $this->locked(fn (): string => $this->read()['generation']);
+        return $this->locked(fn (): string => $this->read()['generation'], shared: true);
     }
 
     /** @return array<string, array<string, mixed>> */
     #[Override]
     public function entries(): array
     {
-        return $this->locked(fn (): array => $this->read()['entries']);
+        return $this->locked(fn (): array => $this->read()['entries'], shared: true);
     }
 
     /** @return array{generation: string, entries: array<string, array<string, mixed>>} */
     #[Override]
     public function snapshot(): array
     {
-        return $this->locked(fn (): array => $this->read());
+        return $this->locked(fn (): array => $this->read(), shared: true);
     }
 
     /** @param array<string, mixed> $original */
@@ -89,7 +89,7 @@ final readonly class FileRecoveryAnchor implements SnapshotRecoveryAnchor
      * @param  Closure(): T  $work
      * @return T
      */
-    private function locked(Closure $work): mixed
+    private function locked(Closure $work, bool $shared = false): mixed
     {
         $dir = dirname($this->path);
         $lockPath = $this->path.'.lock';
@@ -109,8 +109,10 @@ final readonly class FileRecoveryAnchor implements SnapshotRecoveryAnchor
             if (is_link($lockPath) || ! is_array($stat) || ($stat['mode'] & 0170000) !== 0100000) {
                 throw new RecoveryUnsupported('Recovery anchor lock must be a regular file.');
             }
-            chmod($lockPath, 0600);
-            if (! flock($lock, LOCK_EX)) {
+            if (($stat['mode'] & 0777) !== 0600) {
+                chmod($lockPath, 0600);
+            }
+            if (! flock($lock, $shared ? LOCK_SH : LOCK_EX)) {
                 throw new RecoveryUnsupported('Recovery anchor lock unavailable.');
             }
 

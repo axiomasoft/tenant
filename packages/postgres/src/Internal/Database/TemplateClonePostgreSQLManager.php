@@ -53,8 +53,7 @@ final readonly class TemplateClonePostgreSQLManager
         }
 
         $this->fence();
-        $template = $this->integrity->assertCurrent($snapshot->templateVersion, $snapshot->clusterId);
-        $templateId = DbRow::str($template, 'id');
+        $templateId = $this->integrity->findReadyTemplateId($snapshot->templateVersion);
         $targetKey = TemplateIntegrityLock::targetKey($templateId);
 
         return new PhysicalFence($this->connection)->runKey(TemplateIntegrityLock::catalogKey($templateId), function (Closure $catalogFence) use ($snapshot, $templateDatabase, $templateId, $targetKey): bool {
@@ -64,8 +63,8 @@ final readonly class TemplateClonePostgreSQLManager
                 throw new RuntimeException('Template binding changed.');
             }
 
-            return $this->withTargetConnection(fn (Connection $target): bool => PhysicalFence::runTarget($target, $this->connection, $snapshot->databaseName, function (Closure $targetFence) use ($catalogFence, $target, $snapshot, $templateDatabase, $targetKey): bool {
-                $clone = function (Closure $templateFence) use ($catalogFence, $targetFence, $target, $snapshot, $templateDatabase, $targetKey): bool {
+            return $this->withTargetConnection(fn (Connection $target): bool => PhysicalFence::runTarget($target, $this->connection, $snapshot->databaseName, function (Closure $targetFence) use ($catalogFence, $target, $snapshot, $templateDatabase, $targetKey, $template): bool {
+                $clone = function (Closure $templateFence) use ($catalogFence, $targetFence, $target, $snapshot, $templateDatabase, $targetKey, $template): bool {
                     TemplateIntegrityLock::assertTargetIdle($target, $targetKey);
                     $assertFences = function () use ($catalogFence, $targetFence, $templateFence): void {
                         $this->fence();
@@ -78,7 +77,7 @@ final readonly class TemplateClonePostgreSQLManager
                     $assertFences();
 
                     if ($this->databaseExists($target, $snapshot->databaseName)) {
-                        $this->integrity->verifyAccount($snapshot);
+                        $this->integrity->assertAccountMatchesTemplate($snapshot, $template);
                         ($this->verifyBinding)($snapshot);
                         $assertFences();
 
@@ -91,7 +90,7 @@ final readonly class TemplateClonePostgreSQLManager
                     $assertFences();
                     ($this->stampNewBinding)($snapshot);
                     $assertFences();
-                    $this->integrity->verifyAccount($snapshot);
+                    $this->integrity->assertAccountMatchesTemplate($snapshot, $template);
                     ($this->verifyBinding)($snapshot);
                     $assertFences();
 

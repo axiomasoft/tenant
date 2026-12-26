@@ -44,7 +44,7 @@ final class AnchorHistory
     }
 
     /** @param array<string, mixed> $r */
-    public static function remember(Connection $c, RecoveryAnchor $anchor, string $table, array $r): void
+    public static function remember(Connection $c, RecoveryAnchor $anchor, string $table, array $r, ?string $verifiedGeneration = null): void
     {
         $keyHash = $r['key_hash'] ?? null;
         $operationId = $r['id'] ?? null;
@@ -58,10 +58,16 @@ final class AnchorHistory
         if ($anchor instanceof SnapshotRecoveryAnchor) {
             $snapshot = $anchor->snapshot();
             $generation = $snapshot['generation'];
-            if ($c->table('tenant_pg_control')->where('id', 1)->value('recovery_generation') !== $generation) {
-                throw new ResourceQuarantined('recovery_generation_mismatch: catalog is quarantined');
+            if ($verifiedGeneration !== null) {
+                if ($generation !== $verifiedGeneration) {
+                    throw new ResourceQuarantined('recovery_generation_mismatch');
+                }
+            } else {
+                if ($c->table('tenant_pg_control')->where('id', 1)->value('recovery_generation') !== $generation) {
+                    throw new ResourceQuarantined('recovery_generation_mismatch: catalog is quarantined');
+                }
+                self::assertEntriesComplete($c, $snapshot['entries']);
             }
-            self::assertEntriesComplete($c, $snapshot['entries']);
             $entries = $snapshot['entries'];
             if (isset($entries[$keyHash])) {
                 if ($anchor->generation() !== $generation) {
@@ -79,7 +85,14 @@ final class AnchorHistory
             return;
         }
 
-        $generation = self::assertCurrent($c, $anchor);
+        if ($verifiedGeneration !== null) {
+            if ($anchor->generation() !== $verifiedGeneration) {
+                throw new ResourceQuarantined('recovery_generation_mismatch');
+            }
+            $generation = $verifiedGeneration;
+        } else {
+            $generation = self::assertCurrent($c, $anchor);
+        }
         $entries = $anchor->entries();
         if (isset($entries[$keyHash])) {
             $old = $entries[$keyHash];
@@ -101,18 +114,39 @@ final class AnchorHistory
     /** @param array<string, array<string, mixed>> $entries */
     private static function assertEntriesComplete(Connection $connection, array $entries): void
     {
+        if ($entries === []) {
+            return;
+        }
+
+        /** @var array<string, array<string, array<string, mixed>>> $byTable */
+        $byTable = [];
         foreach ($entries as $key => $original) {
             $table = $original['table'] ?? 'tenant_pg_lifecycle_operations';
             if (! is_string($table) || ! in_array($table, ['tenant_pg_lifecycle_operations', 'tenant_pg_operations', 'tenant_pg_provision_attempts'], true)) {
                 throw new RetentionHistoryMissing('Invalid retained operation table.');
             }
-            $row = $connection->table($table)->where('key_hash', $key)->first();
-            if ($row === null
-                || DbRow::str($row, 'id') !== ($original['operationId'] ?? null)
-                || DbRow::str($row, 'intent_digest') !== ($original['intentDigest'] ?? null)
-                || DbRow::str($row, 'resource_ref') !== ($original['resourceRef'] ?? null)
-                || DbRow::str($row, 'incarnation') !== ($original['incarnation'] ?? null)) {
-                throw new RetentionHistoryMissing('retention_history_missing: original operation unavailable');
+            $byTable[$table][$key] = $original;
+        }
+
+        foreach ($byTable as $table => $expectedByKey) {
+            foreach (array_chunk($expectedByKey, 1000, preserve_keys: true) as $chunk) {
+                $rows = $connection->table($table)
+                    ->whereIn('key_hash', array_keys($chunk))
+                    ->get(['key_hash', 'id', 'intent_digest', 'resource_ref', 'incarnation']);
+                $found = [];
+                foreach ($rows as $row) {
+                    $found[DbRow::str($row, 'key_hash')] = $row;
+                }
+                foreach ($chunk as $key => $original) {
+                    $row = $found[$key] ?? null;
+                    if ($row === null
+                        || DbRow::str($row, 'id') !== ($original['operationId'] ?? null)
+                        || DbRow::str($row, 'intent_digest') !== ($original['intentDigest'] ?? null)
+                        || DbRow::str($row, 'resource_ref') !== ($original['resourceRef'] ?? null)
+                        || DbRow::str($row, 'incarnation') !== ($original['incarnation'] ?? null)) {
+                        throw new RetentionHistoryMissing('retention_history_missing: original operation unavailable');
+                    }
+                }
             }
         }
     }
