@@ -16,12 +16,13 @@ use Tenant\Contracts\Verification\ManagementBindingVerifier;
 use Tenant\Data\Verification\BindingVerificationInput;
 use Tenant\Data\Verification\VerifiedBinding;
 use Tenant\Exceptions\Verification\BindingMismatch;
+use Tenant\Postgres\Contracts\Binding\ClusterRouteResolver;
 use Tenant\Postgres\Contracts\Lifecycle\RecoveryAnchor;
-use Tenant\Postgres\Data\Binding\ClusterRouteCatalog;
 use Tenant\Postgres\Data\Binding\PhysicalAccess;
 use Tenant\Postgres\Internal\Database\DbRow;
 use Tenant\Postgres\Internal\Database\PostgresRoute;
 use Tenant\Postgres\Internal\Database\ResourceStatus;
+use Tenant\Postgres\Internal\Database\SessionTimeouts;
 use Tenant\Postgres\Internal\Recovery\AnchorHistory;
 use Tenant\Postgres\SchemaSearchPath;
 use Throwable;
@@ -37,8 +38,11 @@ final readonly class PostgresBindingVerifier implements ManagementBindingVerifie
         private Closure $routeFor,
         private ?RecoveryAnchor $anchor = null,
         private bool $maintenance = false,
-        private ?ClusterRouteCatalog $clusters = null,
+        private ?ClusterRouteResolver $clusters = null,
         private ?Closure $connector = null,
+        private ?int $connectTimeoutSeconds = null,
+        private ?int $lockTimeoutMs = null,
+        private ?int $statementTimeoutMs = null,
     ) {}
 
     #[Override]
@@ -73,13 +77,13 @@ final readonly class PostgresBindingVerifier implements ManagementBindingVerifie
             $connectRoute = PostgresRoute::enforceNonPersistent($route);
             if ($this->clusters !== null) {
                 $this->assertMatchesClusterCatalog($row, $route);
-                $mgmt = $this->clusters->managementRouteFor(DbRow::str($row, 'cluster_id'), DbRow::str($row, 'database_name'));
+                $mgmt = $this->clusters->route(DbRow::str($row, 'cluster_id'))->managementRouteFor(DbRow::str($row, 'database_name'));
                 $mgmtHost = $mgmt['host'] ?? null;
                 if (! is_string($mgmtHost) || $mgmtHost === '') {
                     throw new RuntimeException('Management route host missing.');
                 }
                 $connectRoute['host'] = $mgmtHost;
-                foreach (['sslmode', 'sslcert', 'sslkey', 'sslrootcert'] as $tlsKey) {
+                foreach (PostgresRoute::TLS_KEYS as $tlsKey) {
                     if (array_key_exists($tlsKey, $mgmt)) {
                         $connectRoute[$tlsKey] = $mgmt[$tlsKey];
                     } else {
@@ -91,12 +95,19 @@ final readonly class PostgresBindingVerifier implements ManagementBindingVerifie
             }
             $connectRoute['port'] = PostgresRoute::normalizePort($mgmt['port'] ?? 5432)
                 ?? throw new RuntimeException('Management route port invalid.');
+            $connectRoute = SessionTimeouts::withConnectTimeout($connectRoute, $this->connectTimeoutSeconds);
             $pdo = $this->connector !== null
                 ? ($this->connector)($connectRoute)
                 : (new PostgresConnector)->connect($connectRoute);
             try {
                 SchemaSearchPath::default()->apply($pdo);
-                PostgresBindingChecks::verifyPdo($pdo, $expected->resourceRef, $expected->incarnation, $recoveryGeneration);
+                SessionTimeouts::runOnPdo(
+                    $pdo,
+                    $this->lockTimeoutMs,
+                    $this->statementTimeoutMs,
+                    static fn () => PostgresBindingChecks::verifyPdo($pdo, $expected->resourceRef, $expected->incarnation, $recoveryGeneration),
+                    restore: false,
+                );
             } finally {
                 SchemaSearchPath::resetQuietly($pdo);
                 $pdo = null;
@@ -118,7 +129,7 @@ final readonly class PostgresBindingVerifier implements ManagementBindingVerifie
             return;
         }
 
-        $cluster = $this->clusters->forCluster(DbRow::str($row, 'cluster_id'));
+        $cluster = $this->clusters->route(DbRow::str($row, 'cluster_id'));
         $database = DbRow::str($row, 'database_name');
         $candidates = $this->maintenance
             ? [$cluster->runtimeRouteFor($database), $cluster->managementRouteFor($database)]

@@ -209,6 +209,65 @@
             "enum_backing": null,
             "enum_cases": []
         },
+        "Tenant\\Postgres\\Contracts\\Binding\\ClusterRouteResolver": {
+            "kind": "interface",
+            "layer": "spi",
+            "since": "1.0",
+            "final": false,
+            "readonly": false,
+            "abstract": false,
+            "extends": [],
+            "implements": [],
+            "uses": [],
+            "doc": [],
+            "methods": {
+                "has": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [
+                        {
+                            "name": "clusterId",
+                            "type": "string",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "flags": 0
+                        }
+                    ],
+                    "return": "bool",
+                    "doc": []
+                },
+                "route": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [
+                        {
+                            "name": "clusterId",
+                            "type": "string",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "flags": 0
+                        }
+                    ],
+                    "return": "Tenant\\Postgres\\Data\\Binding\\ClusterRoute",
+                    "doc": []
+                }
+            },
+            "properties": {},
+            "constants": [],
+            "enum_backing": null,
+            "enum_cases": [],
+            "spi_kind": "implement"
+        },
         "Tenant\\Postgres\\Contracts\\Lifecycle\\ArchiveStore": {
             "kind": "interface",
             "layer": "spi",
@@ -394,6 +453,37 @@
                         }
                     ],
                     "return": "void",
+                    "doc": []
+                }
+            },
+            "properties": {},
+            "constants": [],
+            "enum_backing": null,
+            "enum_cases": [],
+            "spi_kind": "implement"
+        },
+        "Tenant\\Postgres\\Contracts\\Lifecycle\\SnapshotRecoveryAnchor": {
+            "kind": "interface",
+            "layer": "spi",
+            "since": "1.0",
+            "final": false,
+            "readonly": false,
+            "abstract": false,
+            "extends": [
+                "Tenant\\Postgres\\Contracts\\Lifecycle\\RecoveryAnchor"
+            ],
+            "implements": [],
+            "uses": [],
+            "doc": [],
+            "methods": {
+                "snapshot": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [],
+                    "return": "array",
                     "doc": []
                 }
             },
@@ -657,7 +747,9 @@
             "readonly": true,
             "abstract": false,
             "extends": [],
-            "implements": [],
+            "implements": [
+                "Tenant\\Postgres\\Contracts\\Binding\\ClusterRouteResolver"
+            ],
             "uses": [],
             "doc": [],
             "methods": {
@@ -711,6 +803,26 @@
                     "return": "Tenant\\Postgres\\Data\\Binding\\ClusterRoute",
                     "doc": []
                 },
+                "has": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [
+                        {
+                            "name": "clusterId",
+                            "type": "string",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "flags": 0
+                        }
+                    ],
+                    "return": "bool",
+                    "doc": []
+                },
                 "managementRouteFor": {
                     "visibility": "public",
                     "static": false,
@@ -738,6 +850,26 @@
                         }
                     ],
                     "return": "array",
+                    "doc": []
+                },
+                "route": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [
+                        {
+                            "name": "clusterId",
+                            "type": "string",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "flags": 0
+                        }
+                    ],
+                    "return": "Tenant\\Postgres\\Data\\Binding\\ClusterRoute",
                     "doc": []
                 },
                 "runtimeRouteFor": {
@@ -1087,6 +1219,15 @@
                             "optional": true,
                             "default": "null",
                             "flags": 0
+                        },
+                        {
+                            "name": "policy",
+                            "type": "?Tenant\\Postgres\\Data\\Binding\\SignedRoutePolicy",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "null",
+                            "flags": 0
                         }
                     ],
                     "return": "void",
@@ -1258,6 +1399,82 @@
             "enum_backing": null,
             "enum_cases": []
         },
+        "Tenant\\Postgres\\Data\\Binding\\SignedRoutePolicy": {
+            "kind": "class",
+            "layer": "api",
+            "since": "1.0",
+            "final": true,
+            "readonly": true,
+            "abstract": false,
+            "extends": [],
+            "implements": [],
+            "uses": [],
+            "doc": [],
+            "methods": {
+                "__construct": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [
+                        {
+                            "name": "clockSkewSeconds",
+                            "type": "int",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "0",
+                            "flags": 1
+                        },
+                        {
+                            "name": "requireExpiration",
+                            "type": "bool",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "false",
+                            "flags": 1
+                        },
+                        {
+                            "name": "minimumSslMode",
+                            "type": "?string",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "null",
+                            "flags": 1
+                        }
+                    ],
+                    "return": null,
+                    "doc": []
+                },
+                "meetsMinimumSslMode": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [
+                        {
+                            "name": "sslMode",
+                            "type": "?string",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "flags": 0
+                        }
+                    ],
+                    "return": "bool",
+                    "doc": []
+                }
+            },
+            "properties": {},
+            "constants": [],
+            "enum_backing": null,
+            "enum_cases": []
+        },
         "Tenant\\Postgres\\Data\\Provisioning\\ClaimRequest": {
             "kind": "class",
             "layer": "spi",
@@ -1389,6 +1606,116 @@
             "enum_backing": null,
             "enum_cases": [],
             "spi_kind": "call"
+        },
+        "Tenant\\Postgres\\Data\\Provisioning\\PostgresOwnerOptions": {
+            "kind": "class",
+            "layer": "api",
+            "since": "1.0",
+            "final": true,
+            "readonly": true,
+            "abstract": false,
+            "extends": [],
+            "implements": [],
+            "uses": [],
+            "doc": [],
+            "methods": {
+                "__construct": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [
+                        {
+                            "name": "claim",
+                            "type": "?Tenant\\Postgres\\Contracts\\Provisioning\\ProvisioningClaim",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "null",
+                            "flags": 1
+                        },
+                        {
+                            "name": "templateIntegrity",
+                            "type": "?Tenant\\Postgres\\Contracts\\Provisioning\\TemplateIntegrityVerifier",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "null",
+                            "flags": 1
+                        },
+                        {
+                            "name": "connectionFactory",
+                            "type": "?Illuminate\\Database\\Connectors\\ConnectionFactory",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "null",
+                            "flags": 1
+                        },
+                        {
+                            "name": "cloneStrategy",
+                            "type": "Tenant\\Postgres\\Enums\\CloneStrategy",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "\\Tenant\\Postgres\\Enums\\CloneStrategy::WalLog",
+                            "flags": 1
+                        },
+                        {
+                            "name": "maxClaimAttempts",
+                            "type": "int",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "3",
+                            "flags": 1
+                        },
+                        {
+                            "name": "connectTimeoutSeconds",
+                            "type": "?int",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "null",
+                            "flags": 1
+                        },
+                        {
+                            "name": "lockTimeoutMs",
+                            "type": "?int",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "null",
+                            "flags": 1
+                        },
+                        {
+                            "name": "statementTimeoutMs",
+                            "type": "?int",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "null",
+                            "flags": 1
+                        },
+                        {
+                            "name": "forceDropOnDelete",
+                            "type": "bool",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "false",
+                            "flags": 1
+                        }
+                    ],
+                    "return": null,
+                    "doc": []
+                }
+            },
+            "properties": {},
+            "constants": [],
+            "enum_backing": null,
+            "enum_cases": []
         },
         "Tenant\\Postgres\\Data\\Provisioning\\QualifiedTemplate": {
             "kind": "class",
@@ -1757,6 +2084,32 @@
             "constants": [],
             "enum_backing": null,
             "enum_cases": []
+        },
+        "Tenant\\Postgres\\Enums\\CloneStrategy": {
+            "kind": "enum",
+            "layer": "api",
+            "since": "1.0",
+            "final": true,
+            "readonly": false,
+            "abstract": false,
+            "extends": [],
+            "implements": [],
+            "uses": [],
+            "doc": [],
+            "methods": {},
+            "properties": {},
+            "constants": [],
+            "enum_backing": "string",
+            "enum_cases": [
+                {
+                    "name": "WalLog",
+                    "value": "'WAL_LOG'"
+                },
+                {
+                    "name": "FileCopy",
+                    "value": "'FILE_COPY'"
+                }
+            ]
         },
         "Tenant\\Postgres\\Enums\\ExportState": {
             "kind": "enum",
@@ -2461,7 +2814,7 @@
             "abstract": false,
             "extends": [],
             "implements": [
-                "Tenant\\Postgres\\Contracts\\Lifecycle\\RecoveryAnchor"
+                "Tenant\\Postgres\\Contracts\\Lifecycle\\SnapshotRecoveryAnchor"
             ],
             "uses": [],
             "doc": [],
@@ -2573,6 +2926,16 @@
                         }
                     ],
                     "return": "void",
+                    "doc": []
+                },
+                "snapshot": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [],
+                    "return": "array",
                     "doc": []
                 }
             },
@@ -2887,6 +3250,42 @@
                             "optional": false,
                             "default": null,
                             "flags": 4
+                        },
+                        {
+                            "name": "connectTimeoutSeconds",
+                            "type": "int",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "10",
+                            "flags": 4
+                        },
+                        {
+                            "name": "processTimeoutSeconds",
+                            "type": "int",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "300",
+                            "flags": 4
+                        },
+                        {
+                            "name": "lockWaitTimeoutMs",
+                            "type": "?int",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "null",
+                            "flags": 4
+                        },
+                        {
+                            "name": "compressionLevel",
+                            "type": "?int",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "null",
+                            "flags": 4
                         }
                     ],
                     "return": null,
@@ -3092,7 +3491,16 @@
                         },
                         {
                             "name": "clusters",
-                            "type": "?Tenant\\Postgres\\Data\\Binding\\ClusterRouteCatalog",
+                            "type": "?Tenant\\Postgres\\Contracts\\Binding\\ClusterRouteResolver",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "null",
+                            "flags": 0
+                        },
+                        {
+                            "name": "connector",
+                            "type": "?Closure",
                             "by_reference": false,
                             "variadic": false,
                             "optional": true,
@@ -3240,7 +3648,16 @@
                         },
                         {
                             "name": "clusters",
-                            "type": "?Tenant\\Postgres\\Data\\Binding\\ClusterRouteCatalog",
+                            "type": "?Tenant\\Postgres\\Contracts\\Binding\\ClusterRouteResolver",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "null",
+                            "flags": 0
+                        },
+                        {
+                            "name": "options",
+                            "type": "?Tenant\\Postgres\\Data\\Provisioning\\PostgresOwnerOptions",
                             "by_reference": false,
                             "variadic": false,
                             "optional": true,
@@ -3288,6 +3705,15 @@
                         {
                             "name": "expectedRecoveryGeneration",
                             "type": "Closure|string|null",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "null",
+                            "flags": 0
+                        },
+                        {
+                            "name": "policy",
+                            "type": "?Tenant\\Postgres\\Data\\Binding\\SignedRoutePolicy",
                             "by_reference": false,
                             "variadic": false,
                             "optional": true,
@@ -3880,6 +4306,64 @@
                         }
                     ],
                     "return": "Tenant\\Postgres\\OperationReceipt",
+                    "doc": []
+                },
+                "fillPool": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [
+                        {
+                            "name": "intent",
+                            "type": "Tenant\\Postgres\\ProvisionIntent",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "flags": 0
+                        },
+                        {
+                            "name": "key",
+                            "type": "Tenant\\Postgres\\OperationKey",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "flags": 0
+                        },
+                        {
+                            "name": "admission",
+                            "type": "Tenant\\Postgres\\Admission",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "flags": 0
+                        }
+                    ],
+                    "return": "Tenant\\Postgres\\OperationReceipt",
+                    "doc": []
+                },
+                "leastLoadedCluster": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [
+                        {
+                            "name": "templateVersion",
+                            "type": "int",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "flags": 0
+                        }
+                    ],
+                    "return": "?string",
                     "doc": []
                 },
                 "queryExport": {
@@ -4577,6 +5061,15 @@
                         {
                             "name": "expectedRecoveryGeneration",
                             "type": "Closure|string|null",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "null",
+                            "flags": 4
+                        },
+                        {
+                            "name": "policy",
+                            "type": "?Tenant\\Postgres\\Data\\Binding\\SignedRoutePolicy",
                             "by_reference": false,
                             "variadic": false,
                             "optional": true,

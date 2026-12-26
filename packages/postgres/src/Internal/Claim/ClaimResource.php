@@ -7,6 +7,7 @@ namespace Tenant\Postgres\Internal\Claim;
 use Illuminate\Database\Connection;
 use Illuminate\Database\ConnectionResolverInterface;
 use Illuminate\Database\QueryException;
+use InvalidArgumentException;
 use Packman\Attributes\Internal;
 use stdClass;
 use Tenant\Postgres\Contracts\Provisioning\ProvisioningClaim;
@@ -34,13 +35,18 @@ final readonly class ClaimResource implements ProvisioningClaim
         private string $centralConnection,
         private TemplateIntegrityVerifier $templateIntegrity,
         private ConnectionResolverInterface $connections,
-    ) {}
+        private int $maxAttempts = self::MaxTransactionAttempts,
+    ) {
+        if ($maxAttempts < 1 || $maxAttempts > 20) {
+            throw new InvalidArgumentException('Claim maxAttempts must be between 1 and 20.');
+        }
+    }
 
     public function claim(ClaimRequest $request, ?string $originalResourceId = null): ClaimResult
     {
         $this->validateRequest($request);
 
-        for ($attempt = 1; $attempt <= self::MaxTransactionAttempts; $attempt++) {
+        for ($attempt = 1; $attempt <= $this->maxAttempts; $attempt++) {
             try {
                 return $this->connection()->transaction(
                     callback: fn (): ClaimResult => $this->claimInTransaction($request, $originalResourceId),
@@ -51,7 +57,7 @@ final readonly class ClaimResource implements ProvisioningClaim
                     continue;
                 }
 
-                if (! $this->isRetryableTransactionFailure($exception) || $attempt === self::MaxTransactionAttempts) {
+                if (! $this->isRetryableTransactionFailure($exception) || $attempt === $this->maxAttempts) {
                     throw $exception;
                 }
             }

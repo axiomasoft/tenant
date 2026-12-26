@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tenant\Postgres;
 
+use InvalidArgumentException;
 use Packman\Attributes\Api;
 use Tenant\Exceptions\Context\UnsupportedProfile;
 use Tenant\Postgres\Exceptions\OriginalOperationMissing;
@@ -29,6 +30,22 @@ final readonly class ProvisioningOwner implements PostgresLifecycle
     public function claim(ProvisionIntent $intent, OperationKey $key, Admission $admission): OperationReceipt
     {
         return ErrorBoundary::run(fn (): OperationReceipt => $this->claims->claim($intent, $key, $admission), 'effect');
+    }
+
+    /** Pre-warm one verified pending database into the pool without binding a tenant signup key. */
+    public function fillPool(ProvisionIntent $intent, OperationKey $key, Admission $admission): OperationReceipt
+    {
+        return ErrorBoundary::run(fn (): OperationReceipt => $this->claims->fill($intent, $key, $admission), 'effect');
+    }
+
+    /** Return the least-loaded active cluster with remaining capacity for the given template version, or null if none. */
+    public function leastLoadedCluster(int $templateVersion): ?string
+    {
+        if ($templateVersion < 1) {
+            throw new InvalidArgumentException('Template version must be a positive integer.');
+        }
+
+        return ErrorBoundary::run(fn (): ?string => $this->claims->leastLoadedCluster($templateVersion), 'query');
     }
 
     public function queryOperation(OperationRef $ref, Admission $admission): OperationReceipt

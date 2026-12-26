@@ -12,6 +12,7 @@ use Tenant\Exceptions\Context\ContextUnavailable;
 use Tenant\Exceptions\Verification\StaleIncarnation;
 use Tenant\Postgres\Admission;
 use Tenant\Postgres\Contracts\Lifecycle\RecoveryAnchor;
+use Tenant\Postgres\Contracts\Provisioning\ProvisioningClaim;
 use Tenant\Postgres\Data\Provisioning\ClaimRequest;
 use Tenant\Postgres\Enums\ObservedEffect;
 use Tenant\Postgres\Enums\OperationStatus;
@@ -32,11 +33,11 @@ use Tenant\Postgres\ProvisionIntent;
 final readonly class ClaimReceiptStore
 {
     /** @param Closure(object): void $verifyCurrentBinding A fresh physical verifier, not a wire-supplied callback. */
-    public function __construct(private Connection $connection, private ClaimResource $claims, private Closure $verifyCurrentBinding, private ?RecoveryAnchor $anchor = null) {}
+    public function __construct(private Connection $connection, private ProvisioningClaim $claims, private Closure $verifyCurrentBinding, private ?RecoveryAnchor $anchor = null) {}
 
     public function claim(ProvisionIntent $intent, OperationKey $key, Admission $admission): OperationReceipt
     {
-        if (! $this->claims->usesConnection($this->connection)) {
+        if ($this->claims instanceof ClaimResource && ! $this->claims->usesConnection($this->connection)) {
             throw new ClaimUnavailable('Claim and receipt must use the same connection.');
         }
         $admission->assertAllowed('provision', $intent->hostIntentRef);
@@ -86,7 +87,10 @@ final readonly class ClaimReceiptStore
                 }
                 $originalResourceId = DbRow::str($original, 'id');
             }
-            $claim = $this->claims->claim(new ClaimRequest($storageKey, $intent->clusterId, $intent->templateId, $digest, $intent->templateVersion, $intent->manifestHash), $originalResourceId);
+            $claimRequest = new ClaimRequest($storageKey, $intent->clusterId, $intent->templateId, $digest, $intent->templateVersion, $intent->manifestHash);
+            $claim = $this->claims instanceof ClaimResource
+                ? $this->claims->claim($claimRequest, $originalResourceId)
+                : $this->claims->claim($claimRequest);
             $resource = $this->connection->table('tenant_pg_resources')->where('id', $claim->resourceId)->lockForUpdate()->first();
             if ($resource === null
                 || DbRow::raw($resource, 'deleted_at') !== null

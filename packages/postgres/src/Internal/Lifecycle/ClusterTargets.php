@@ -6,16 +6,18 @@ namespace Tenant\Postgres\Internal\Lifecycle;
 
 use Closure;
 use Illuminate\Database\Connection;
+use Illuminate\Database\Connectors\ConnectionFactory;
 use Illuminate\Database\Connectors\PostgresConnector;
 use Packman\Attributes\Internal;
 use PDO;
 use RuntimeException;
-use Tenant\Postgres\Data\Binding\ClusterRouteCatalog;
+use Tenant\Postgres\Contracts\Binding\ClusterRouteResolver;
 use Tenant\Postgres\Exceptions\Claim\ClaimUnavailable;
 use Tenant\Postgres\Exceptions\ResourceQuarantined;
 use Tenant\Postgres\Internal\Database\DbRow;
 use Tenant\Postgres\Internal\Database\PostgresIdentifier;
 use Tenant\Postgres\Internal\Database\PostgresRoute;
+use Tenant\Postgres\Internal\Database\SessionTimeouts;
 use Tenant\Postgres\Internal\Database\TargetConnectionRunner;
 use Tenant\Postgres\SchemaSearchPath;
 use Throwable;
@@ -30,7 +32,11 @@ final readonly class ClusterTargets
 {
     public function __construct(
         private Connection $catalog,
-        private ?ClusterRouteCatalog $clusters = null,
+        private ?ClusterRouteResolver $clusters = null,
+        private ?ConnectionFactory $connectionFactory = null,
+        private ?int $connectTimeoutSeconds = null,
+        private ?int $lockTimeoutMs = null,
+        private ?int $statementTimeoutMs = null,
     ) {}
 
     public function assertSafeToDrop(Connection $target, string $databaseName, string $liveOid): void
@@ -75,7 +81,7 @@ final readonly class ClusterTargets
         string $recoveryGeneration,
     ): void {
         if ($this->clusters !== null) {
-            $route = $this->clusters->managementRouteFor($clusterId, $databaseName);
+            $route = $this->clusters->route($clusterId)->managementRouteFor($databaseName);
         } else {
             $route = DbRow::configMap($this->catalog);
             $route['database'] = $databaseName;
@@ -84,6 +90,7 @@ final readonly class ClusterTargets
         if (! PostgresRoute::isDirect($route)) {
             throw new ClaimUnavailable('Target management route must be direct and non-persistent.');
         }
+        $route = SessionTimeouts::withConnectTimeout($route, $this->connectTimeoutSeconds);
 
         try {
             $pdo = (new PostgresConnector)->connect($route);
@@ -93,8 +100,17 @@ final readonly class ClusterTargets
 
         try {
             SchemaSearchPath::default()->apply($pdo);
-            $stmt = $pdo->query('SELECT protocol, owner_id, resource_ref, incarnation, recovery_generation FROM public.tenant_binding');
-            $markers = $stmt !== false ? $stmt->fetchAll(PDO::FETCH_ASSOC) : false;
+            $markers = SessionTimeouts::runOnPdo(
+                $pdo,
+                $this->lockTimeoutMs,
+                $this->statementTimeoutMs,
+                static function () use ($pdo): array|false {
+                    $stmt = $pdo->query('SELECT protocol, owner_id, resource_ref, incarnation, recovery_generation FROM public.tenant_binding');
+
+                    return $stmt !== false ? $stmt->fetchAll(PDO::FETCH_ASSOC) : false;
+                },
+                restore: false,
+            );
         } catch (Throwable $failure) {
             throw new ClaimUnavailable([new RuntimeException('Target physical database marker could not be verified.', 0, $failure)]);
         } finally {
@@ -123,15 +139,30 @@ final readonly class ClusterTargets
     public function run(string $clusterId, Closure $work): mixed
     {
         if ($this->clusters === null) {
-            return $work($this->catalog);
+            return SessionTimeouts::runOnConnection(
+                $this->catalog,
+                $this->lockTimeoutMs,
+                $this->statementTimeoutMs,
+                $work,
+                restore: true,
+            );
+        }
+
+        $connectionFactory = null;
+        if ($this->connectionFactory !== null) {
+            $connectionFactory = $this->connectionFactory->make(...);
         }
 
         return TargetConnectionRunner::run(
             $this->catalog,
-            $this->clusters->managementRouteFor($clusterId),
+            $this->clusters->route($clusterId)->managementRouteFor(),
             'tenant-pg-cluster-lifecycle',
             $work,
+            connectionFactory: $connectionFactory,
             onInvalid: static fn (string $message): ClaimUnavailable => new ClaimUnavailable($message),
+            connectTimeoutSeconds: $this->connectTimeoutSeconds,
+            lockTimeoutMs: $this->lockTimeoutMs,
+            statementTimeoutMs: $this->statementTimeoutMs,
         );
     }
 

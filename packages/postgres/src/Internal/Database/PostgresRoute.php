@@ -75,10 +75,16 @@ final class PostgresRoute
     ];
 
     /** @var list<string> */
+    public const array TLS_KEYS = ['sslmode', 'sslcert', 'sslkey', 'sslrootcert', 'sslcrl', 'sslpassword', 'channel_binding'];
+
+    /** @var list<string> */
     private const array SSL_MODES = ['disable', 'allow', 'prefer', 'require', 'verify-ca', 'verify-full'];
 
     /** @var list<string> */
-    private const array TLS_FILE_KEYS = ['sslcert', 'sslkey', 'sslrootcert'];
+    private const array CHANNEL_BINDING_MODES = ['disable', 'prefer', 'require'];
+
+    /** @var list<string> */
+    private const array TLS_FILE_KEYS = ['sslcert', 'sslkey', 'sslrootcert', 'sslcrl'];
 
     /** @var list<string> */
     private const array KEEPALIVE_KEYS = ['keepalives', 'keepalives_idle', 'keepalives_interval', 'keepalives_count'];
@@ -109,10 +115,18 @@ final class PostgresRoute
             return false;
         }
 
+        if (isset($route['channel_binding']) && (! is_string($route['channel_binding']) || ! in_array($route['channel_binding'], self::CHANNEL_BINDING_MODES, true))) {
+            return false;
+        }
+
         foreach (self::TLS_FILE_KEYS as $key) {
             if (isset($route[$key]) && (! is_string($route[$key]) || $route[$key] === '' || preg_match('/[\x00-\x1f\x7f\s;\'\\\\]/', $route[$key]) === 1)) {
                 return false;
             }
+        }
+
+        if (isset($route['sslpassword']) && (! is_string($route['sslpassword']) || $route['sslpassword'] === '' || preg_match('/[\x00-\x1f\x7f\s;\'\\\\]/', $route['sslpassword']) === 1)) {
+            return false;
         }
 
         if (isset($route['charset']) && (! is_string($route['charset']) || preg_match('/^[A-Za-z0-9_-]+$/D', $route['charset']) !== 1)) {

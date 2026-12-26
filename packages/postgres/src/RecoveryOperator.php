@@ -14,7 +14,7 @@ use Packman\Attributes\Api;
 use PDO;
 use Tenant\Data\Verification\BindingExpectation;
 use Tenant\Data\Verification\BindingVerificationInput;
-use Tenant\Postgres\Data\Binding\ClusterRouteCatalog;
+use Tenant\Postgres\Contracts\Binding\ClusterRouteResolver;
 use Tenant\Postgres\Data\Binding\PhysicalAccess;
 use Tenant\Postgres\Data\Provisioning\ResourceSnapshot;
 use Tenant\Postgres\Enums\OperationStatus;
@@ -27,6 +27,7 @@ use Tenant\Postgres\Internal\Database\MarkerWriter;
 use Tenant\Postgres\Internal\Database\PostgresIdentifier;
 use Tenant\Postgres\Internal\Database\PostgresRoute;
 use Tenant\Postgres\Internal\Database\ResourceStatus;
+use Tenant\Postgres\Internal\Database\SessionTimeouts;
 use Tenant\Postgres\Internal\Lifecycle\LifecycleJournal;
 use Tenant\Postgres\Internal\Recovery\AnchorHistory;
 use Tenant\Postgres\Internal\Recovery\PhysicalFence;
@@ -46,7 +47,11 @@ final readonly class RecoveryOperator
         private Closure $managementRoute,
         private string $runtimeRole,
         private ?Closure $runtimeRoute = null,
-        private ?ClusterRouteCatalog $clusters = null,
+        private ?ClusterRouteResolver $clusters = null,
+        private ?ConnectionFactory $connectionFactory = null,
+        private ?int $connectTimeoutSeconds = null,
+        private ?int $lockTimeoutMs = null,
+        private ?int $statementTimeoutMs = null,
     ) {}
 
     public function admit(RecoveryIntent $intent, Admission $admission): RecoveryPlan
@@ -127,12 +132,12 @@ final readonly class RecoveryOperator
                 throw new ResourceQuarantined('Recovery route mismatch.');
             }
             if ($this->clusters !== null) {
-                $expectedMgmt = $this->clusters->managementRouteFor(DbRow::str($row, 'cluster_id'), $rowDatabase);
+                $expectedMgmt = $this->clusters->route(DbRow::str($row, 'cluster_id'))->managementRouteFor($rowDatabase);
                 if (! PostgresRoute::sameEndpoint($route, $expectedMgmt, matchDatabase: true)) {
                     throw new ResourceQuarantined('Recovery route does not match cluster management catalog.');
                 }
             }
-            $route = PostgresRoute::enforceNonPersistent($route);
+            $route = SessionTimeouts::withConnectTimeout(PostgresRoute::enforceNonPersistent($route), $this->connectTimeoutSeconds);
             $pdo = (new PostgresConnector)->connect($route);
             try {
                 SchemaSearchPath::default()->apply($pdo);
@@ -149,7 +154,7 @@ final readonly class RecoveryOperator
                 new RecoveryTarget($this->catalog)->claim($row, $incarnation, $revision, $generation);
                 // Reuse the provisioning exact-marker CAS writer; restore is a different expected
                 // source marker, not a second stamping engine.
-                $writer = new MarkerWriter(new ConnectionFactory(new Container), $route, $this->runtimeRole, $generation, $marker, $fence);
+                $writer = new MarkerWriter($this->connectionFactory ?? new ConnectionFactory(new Container), $route, $this->runtimeRole, $generation, $marker, $fence);
                 $writer->stamp(new ResourceSnapshot($rowRef, $incarnation, DbRow::int($row, 'template_version'), DbRow::str($row, 'cluster_id'), $rowDatabase));
                 $expected = ['protocol' => 'tenant.binding/1', 'owner_id' => 'tenant-postgres', 'resource_ref' => $rowRef, 'incarnation' => $incarnation, 'recovery_generation' => $generation];
                 $afterStmt = $pdo->query('SELECT protocol,owner_id,resource_ref,incarnation,recovery_generation FROM public.tenant_binding');
@@ -218,7 +223,16 @@ final readonly class RecoveryOperator
         if ($row === null || DbRow::str($row, 'recovery_generation') !== $r->recoveryGeneration || $r->recoveryGeneration !== $this->journal->assertHistory()) {
             throw new ResourceQuarantined('Replacement generation differs.');
         }
-        $verifier = new PostgresBindingVerifier($this->catalog, $this->runtimeRoute, $this->journal->recoveryAnchor(), maintenance: true, clusters: $this->clusters);
+        $verifier = new PostgresBindingVerifier(
+            $this->catalog,
+            $this->runtimeRoute,
+            $this->journal->recoveryAnchor(),
+            maintenance: true,
+            clusters: $this->clusters,
+            connectTimeoutSeconds: $this->connectTimeoutSeconds,
+            lockTimeoutMs: $this->lockTimeoutMs,
+            statementTimeoutMs: $this->statementTimeoutMs,
+        );
         $verifier->verify(new BindingVerificationInput(new BindingExpectation($r->resourceRef, $r->incarnation, $r->routeRevision), new PhysicalAccess(PostgresRoute::enforceNonPersistent(($this->runtimeRoute)($row)))));
     }
 
