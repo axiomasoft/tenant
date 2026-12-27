@@ -10,13 +10,14 @@ use Illuminate\Database\Connectors\ConnectionFactory;
 use Illuminate\Database\Eloquent\Model;
 use Packman\Attributes\Internal;
 use stdClass;
+use Tenant\Postgres\Contracts\Binding\ClusterRouteResolver;
 use Tenant\Postgres\Contracts\Provisioning\TemplateIntegrityVerifier as TemplateIntegrityVerifierContract;
-use Tenant\Postgres\Data\Binding\ClusterRouteCatalog;
 use Tenant\Postgres\Data\Provisioning\ClaimRequest;
 use Tenant\Postgres\Data\Provisioning\QualifiedTemplate;
 use Tenant\Postgres\Data\Provisioning\ResourceSnapshot;
 use Tenant\Postgres\Data\Provisioning\TemplateTrust;
 use Tenant\Postgres\Exceptions\Provisioning\TemplateIntegrityException;
+use Tenant\Postgres\SchemaSearchPath;
 
 /** @internal */
 #[Internal]
@@ -29,7 +30,8 @@ final readonly class TemplateIntegrityVerifier implements TemplateIntegrityVerif
         private TemplateTrust $options,
         private ConnectionResolverInterface $connections,
         private ConnectionFactory $connectionFactory,
-        private ?ClusterRouteCatalog $clusters = null,
+        private ?ClusterRouteResolver $clusters = null,
+        private ?int $connectTimeoutSeconds = null,
     ) {}
 
     public function qualify(ClaimRequest $request): QualifiedTemplate
@@ -58,10 +60,39 @@ final readonly class TemplateIntegrityVerifier implements TemplateIntegrityVerif
         ]);
     }
 
+    public function findReadyTemplateId(int $version): string
+    {
+        $identity = $this->db()->table('tenant_pg_templates')
+            ->where('status', 'ready')
+            ->where('version', $version)
+            ->first(['id']);
+        if ($identity === null) {
+            throw new TemplateIntegrityException('The requested template is unavailable.');
+        }
+
+        return DatabaseValue::text($identity->id);
+    }
+
     /** @return stdClass */
     public function assertCurrent(int $version, ?string $clusterId = null): object
     {
         return $this->verify(templateId: null, version: $version, clusterId: $clusterId);
+    }
+
+    public function assertAccountMatchesTemplate(ResourceSnapshot $account, stdClass $verifiedTemplate): void
+    {
+        $expectedHash = DbRow::raw($verifiedTemplate, 'schema_hash');
+        if (! is_string($expectedHash)) {
+            throw new TemplateIntegrityException('The requested template has no trusted schema hash.');
+        }
+        $actualHash = $this->actualHashForDatabase(
+            database: $account->databaseName,
+            clusterId: $account->clusterId,
+        );
+
+        if ($actualHash !== $expectedHash) {
+            throw new TemplateIntegrityException('The account database no longer matches its trusted template schema.');
+        }
     }
 
     public function assertAccount(object $account): object
@@ -145,7 +176,7 @@ final readonly class TemplateIntegrityVerifier implements TemplateIntegrityVerif
             throw new TemplateIntegrityException('Invalid PostgreSQL identifier.');
         }
         if ($this->clusters !== null && $clusterId !== null) {
-            $configuration = $this->clusters->managementRouteFor($clusterId, $database);
+            $configuration = $this->clusters->route($clusterId)->managementRouteFor($database);
         } else {
             $central = $this->db();
             $configuration = DbRow::configMap($central);
@@ -156,11 +187,15 @@ final readonly class TemplateIntegrityVerifier implements TemplateIntegrityVerif
         if (! PostgresRoute::isDirect($configuration)) {
             throw new TemplateIntegrityException('The template connection requires a direct PostgreSQL route.');
         }
+        $configuration = SessionTimeouts::withConnectTimeout($configuration, $this->connectTimeoutSeconds);
         $connection = $this->connectionFactory->make($configuration, 'tenant-pg-template-catalogue');
 
         try {
+            SchemaSearchPath::default()->apply($connection);
+
             return $this->serializer->hash($connection);
         } finally {
+            SchemaSearchPath::resetQuietly($connection);
             $connection->disconnect();
         }
     }

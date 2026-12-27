@@ -9,6 +9,7 @@ use Tenant\Data\Context\IsolationIdentity;
 use Tenant\Data\Context\ProfileRef;
 use Tenant\Data\Verification\BindingExpectation;
 use Tenant\Enums\IsolationMode;
+use Tenant\Internal\Validation\Validate;
 
 it('compares published values with opaque identifiers and unordered extension maps', function (): void {
     $make = static fn (
@@ -35,4 +36,26 @@ it('compares published values with opaque identifiers and unordered extension ma
         ->and($make()->equals(ContextState::central()))->toBeFalse()
         ->and(ContextState::central()->equals(ContextState::central()))->toBeTrue()
         ->and(ContextState::missing()->equals(ContextState::central()))->toBeFalse();
+});
+
+it('compares extension sets independently of list order', function (): void {
+    $first = new ExtensionRef('acme:alpha', 1, true, ['a' => '1', 'b' => '2']);
+    $second = new ExtensionRef('acme:beta', 2, false, ['k' => 'v']);
+    $firstCopy = new ExtensionRef('acme:alpha', 1, true, ['b' => '2', 'a' => '1']);
+    $secondDifferent = new ExtensionRef('acme:beta', 2, true, ['k' => 'v']);
+
+    $state = static fn (array $extensions): ContextState => ContextState::active(new IsolationContext(
+        IsolationMode::Tenant,
+        new IsolationIdentity('org', 'A'),
+        new ProfileRef('shared', 1),
+        new BindingExpectation('db', 'v1', 'r1'),
+        $extensions,
+    ));
+
+    expect($state([$first, $second])->equals($state([$second, $firstCopy])))->toBeTrue()
+        ->and($state([$first, $second])->equals($state([$firstCopy, $second])))->toBeTrue()
+        ->and($state([$first, $second])->equals($state([$secondDifferent, $firstCopy])))->toBeFalse()
+        ->and($state([$first])->equals($state([$first, $second])))->toBeFalse()
+        ->and(Validate::sameExtensions([$first, $first], [$first, $second]))->toBeFalse()
+        ->and(Validate::sameExtensions([$first, $second], [$first, $first]))->toBeFalse();
 });

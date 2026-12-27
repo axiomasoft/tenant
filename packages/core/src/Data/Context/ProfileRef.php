@@ -20,6 +20,9 @@ final readonly class ProfileRef
     /** The fixed profile every single-mode selection carries. */
     public static function single(): self
     {
-        return new self('single', 1);
+        /** @var ?self $single */
+        static $single = null;
+
+        return $single ??= new self('single', 1);
     }
 }

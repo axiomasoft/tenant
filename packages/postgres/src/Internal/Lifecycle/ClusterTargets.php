@@ -5,18 +5,20 @@ declare(strict_types=1);
 namespace Tenant\Postgres\Internal\Lifecycle;
 
 use Closure;
-use Illuminate\Container\Container;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Connectors\ConnectionFactory;
 use Illuminate\Database\Connectors\PostgresConnector;
 use Packman\Attributes\Internal;
 use PDO;
 use RuntimeException;
-use Tenant\Postgres\Data\Binding\ClusterRouteCatalog;
+use Tenant\Postgres\Contracts\Binding\ClusterRouteResolver;
 use Tenant\Postgres\Exceptions\Claim\ClaimUnavailable;
 use Tenant\Postgres\Exceptions\ResourceQuarantined;
 use Tenant\Postgres\Internal\Database\DbRow;
+use Tenant\Postgres\Internal\Database\PostgresIdentifier;
 use Tenant\Postgres\Internal\Database\PostgresRoute;
+use Tenant\Postgres\Internal\Database\SessionTimeouts;
+use Tenant\Postgres\Internal\Database\TargetConnectionRunner;
 use Tenant\Postgres\SchemaSearchPath;
 use Throwable;
 
@@ -30,39 +32,63 @@ final readonly class ClusterTargets
 {
     public function __construct(
         private Connection $catalog,
-        private ?ClusterRouteCatalog $clusters = null,
+        private ?ClusterRouteResolver $clusters = null,
+        private ?ConnectionFactory $connectionFactory = null,
+        private ?int $connectTimeoutSeconds = null,
+        private ?int $lockTimeoutMs = null,
+        private ?int $statementTimeoutMs = null,
     ) {}
 
     public function assertSafeToDrop(Connection $target, string $databaseName, string $liveOid): void
     {
-        $db = $this->databaseOn($target, $databaseName);
-        if ($db === null) {
+        if (! PostgresIdentifier::isValid($databaseName)) {
+            throw new ClaimUnavailable('Invalid physical identifier.');
+        }
+
+        $row = $target->selectOne(<<<'SQL'
+            SELECT
+                d.oid AS oid,
+                d.datistemplate AS datistemplate,
+                pg_catalog.current_database() AS current_db,
+                EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_prepared_xacts WHERE database = ?
+                ) AS has_prepared_xacts,
+                EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_replication_slots WHERE datoid = d.oid OR database = ?
+                ) AS has_replication_slots,
+                EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_subscription WHERE subdbid = d.oid
+                ) AS has_subscriptions
+            FROM pg_catalog.pg_database AS d
+            WHERE d.datname = ?
+            SQL, [$databaseName, $databaseName, $databaseName]);
+
+        if (! is_object($row)) {
             throw new ClaimUnavailable('Original database disappeared before safety checks.');
         }
 
-        $oidRaw = DbRow::raw($db, 'oid');
+        $oidRaw = DbRow::raw($row, 'oid');
         if ((! is_int($oidRaw) && ! is_string($oidRaw)) || (string) $oidRaw !== $liveOid) {
             throw new ClaimUnavailable('Original database OID changed before DROP.');
         }
 
-        if (DbRow::bool($db, 'datistemplate')) {
+        if (DbRow::bool($row, 'datistemplate')) {
             throw new ResourceQuarantined('Refusing to drop a template database.');
         }
 
-        $current = $target->selectOne('SELECT current_database() AS name');
-        if (is_object($current) && DbRow::optStr($current, 'name') === $databaseName) {
+        if (DbRow::optStr($row, 'current_db') === $databaseName) {
             throw new ResourceQuarantined('Refusing to drop the active management database.');
         }
 
-        if ($target->selectOne('SELECT 1 AS present FROM pg_catalog.pg_prepared_xacts WHERE database = ? LIMIT 1', [$databaseName]) !== null) {
+        if (DbRow::bool($row, 'has_prepared_xacts')) {
             throw new ResourceQuarantined('Refusing to drop database with open prepared transactions.');
         }
 
-        if ($target->selectOne('SELECT 1 AS present FROM pg_catalog.pg_replication_slots WHERE datoid = CAST(? AS oid) OR database = ? LIMIT 1', [$liveOid, $databaseName]) !== null) {
+        if (DbRow::bool($row, 'has_replication_slots')) {
             throw new ResourceQuarantined('Refusing to drop database with active replication slots.');
         }
 
-        if ($target->selectOne('SELECT 1 AS present FROM pg_catalog.pg_subscription WHERE subdbid = CAST(? AS oid) LIMIT 1', [$liveOid]) !== null) {
+        if (DbRow::bool($row, 'has_subscriptions')) {
             throw new ResourceQuarantined('Refusing to drop database with active logical replication subscriptions.');
         }
     }
@@ -75,7 +101,7 @@ final readonly class ClusterTargets
         string $recoveryGeneration,
     ): void {
         if ($this->clusters !== null) {
-            $route = $this->clusters->managementRouteFor($clusterId, $databaseName);
+            $route = $this->clusters->route($clusterId)->managementRouteFor($databaseName);
         } else {
             $route = DbRow::configMap($this->catalog);
             $route['database'] = $databaseName;
@@ -84,6 +110,7 @@ final readonly class ClusterTargets
         if (! PostgresRoute::isDirect($route)) {
             throw new ClaimUnavailable('Target management route must be direct and non-persistent.');
         }
+        $route = SessionTimeouts::withConnectTimeout($route, $this->connectTimeoutSeconds);
 
         try {
             $pdo = (new PostgresConnector)->connect($route);
@@ -93,8 +120,17 @@ final readonly class ClusterTargets
 
         try {
             SchemaSearchPath::default()->apply($pdo);
-            $stmt = $pdo->query('SELECT protocol, owner_id, resource_ref, incarnation, recovery_generation FROM public.tenant_binding');
-            $markers = $stmt !== false ? $stmt->fetchAll(PDO::FETCH_ASSOC) : false;
+            $markers = SessionTimeouts::runOnPdo(
+                $pdo,
+                $this->lockTimeoutMs,
+                $this->statementTimeoutMs,
+                static function () use ($pdo): array|false {
+                    $stmt = $pdo->query('SELECT protocol, owner_id, resource_ref, incarnation, recovery_generation FROM public.tenant_binding');
+
+                    return $stmt !== false ? $stmt->fetchAll(PDO::FETCH_ASSOC) : false;
+                },
+                restore: false,
+            );
         } catch (Throwable $failure) {
             throw new ClaimUnavailable([new RuntimeException('Target physical database marker could not be verified.', 0, $failure)]);
         } finally {
@@ -123,41 +159,36 @@ final readonly class ClusterTargets
     public function run(string $clusterId, Closure $work): mixed
     {
         if ($this->clusters === null) {
-            return $work($this->catalog);
+            return SessionTimeouts::runOnConnection(
+                $this->catalog,
+                $this->lockTimeoutMs,
+                $this->statementTimeoutMs,
+                $work,
+                restore: true,
+            );
         }
 
-        $catalogConfig = DbRow::configMap($this->catalog);
-        $route = PostgresRoute::withConnectionDefaults($this->clusters->managementRouteFor($clusterId), $catalogConfig);
-        if (! PostgresRoute::isDirect($route)) {
-            throw new ClaimUnavailable('Cluster lifecycle management route must be direct.');
+        $connectionFactory = null;
+        if ($this->connectionFactory !== null) {
+            $connectionFactory = $this->connectionFactory->make(...);
         }
 
-        $routePort = $route['port'] ?? 5432;
-        $catalogPort = $catalogConfig['port'] ?? 5432;
-        if (($route['host'] ?? null) === ($catalogConfig['host'] ?? null)
-            && (is_int($routePort) || is_string($routePort))
-            && (is_int($catalogPort) || is_string($catalogPort))
-            && (int) $routePort === (int) $catalogPort
-            && ($route['database'] ?? null) === ($catalogConfig['database'] ?? null)
-            && ($route['username'] ?? null) === ($catalogConfig['username'] ?? null)) {
-            return $work($this->catalog);
-        }
-
-        $target = new ConnectionFactory(new Container)->make($route, 'tenant-pg-cluster-lifecycle');
-        try {
-            if ($target->transactionLevel() !== 0) {
-                throw new ClaimUnavailable('Cluster lifecycle operation must run outside a transaction.');
-            }
-
-            return $work($target);
-        } finally {
-            $target->disconnect();
-        }
+        return TargetConnectionRunner::run(
+            $this->catalog,
+            $this->clusters->route($clusterId)->managementRouteFor(),
+            'tenant-pg-cluster-lifecycle',
+            $work,
+            connectionFactory: $connectionFactory,
+            onInvalid: static fn (string $message): ClaimUnavailable => new ClaimUnavailable($message),
+            connectTimeoutSeconds: $this->connectTimeoutSeconds,
+            lockTimeoutMs: $this->lockTimeoutMs,
+            statementTimeoutMs: $this->statementTimeoutMs,
+        );
     }
 
     public function databaseOn(Connection $target, string $database): ?object
     {
-        if (preg_match('/^[A-Za-z0-9_]{1,63}$/D', $database) !== 1) {
+        if (! PostgresIdentifier::isValid($database)) {
             throw new ClaimUnavailable('Invalid physical identifier.');
         }
 

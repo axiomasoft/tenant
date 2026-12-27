@@ -7,6 +7,7 @@ namespace Tenant\Postgres\Internal\Claim;
 use Illuminate\Database\Connection;
 use Illuminate\Database\ConnectionResolverInterface;
 use Illuminate\Database\QueryException;
+use InvalidArgumentException;
 use Packman\Attributes\Internal;
 use stdClass;
 use Tenant\Postgres\Contracts\Provisioning\ProvisioningClaim;
@@ -34,13 +35,18 @@ final readonly class ClaimResource implements ProvisioningClaim
         private string $centralConnection,
         private TemplateIntegrityVerifier $templateIntegrity,
         private ConnectionResolverInterface $connections,
-    ) {}
+        private int $maxAttempts = self::MaxTransactionAttempts,
+    ) {
+        if ($maxAttempts < 1 || $maxAttempts > 20) {
+            throw new InvalidArgumentException('Claim maxAttempts must be between 1 and 20.');
+        }
+    }
 
     public function claim(ClaimRequest $request, ?string $originalResourceId = null): ClaimResult
     {
         $this->validateRequest($request);
 
-        for ($attempt = 1; $attempt <= self::MaxTransactionAttempts; $attempt++) {
+        for ($attempt = 1; $attempt <= $this->maxAttempts; $attempt++) {
             try {
                 return $this->connection()->transaction(
                     callback: fn (): ClaimResult => $this->claimInTransaction($request, $originalResourceId),
@@ -51,7 +57,7 @@ final readonly class ClaimResource implements ProvisioningClaim
                     continue;
                 }
 
-                if (! $this->isRetryableTransactionFailure($exception) || $attempt === self::MaxTransactionAttempts) {
+                if (! $this->isRetryableTransactionFailure($exception) || $attempt === $this->maxAttempts) {
                     throw $exception;
                 }
             }
@@ -65,8 +71,8 @@ final readonly class ClaimResource implements ProvisioningClaim
         $connection = $this->connection();
 
         $connection->select(
-            query: 'SELECT pg_advisory_xact_lock(CAST(? AS bigint))',
-            bindings: [$this->advisoryLockId($request->requestKey)],
+            query: 'SELECT pg_advisory_xact_lock(hashtextextended(?, 0))',
+            bindings: ["tenant:signup:v1:{$request->requestKey}"],
         );
 
         $bindings = $connection->table('tenant_pg_resources')
@@ -149,19 +155,19 @@ final readonly class ClaimResource implements ProvisioningClaim
 
     private function lockAndVerifyTemplate(Connection $connection, QualifiedTemplate $qualifiedTemplate): void
     {
-        (new TemplateIntegrityLock)->acquire($connection, $qualifiedTemplate->templateId);
+        (new TemplateIntegrityLock)->shared($connection, $qualifiedTemplate->templateId);
         $cluster = $connection->table('tenant_pg_clusters')
             ->where('id', $qualifiedTemplate->clusterId)
             ->where('status', 'active')
             ->where('template_version', $qualifiedTemplate->templateVersion)
-            ->lock('FOR UPDATE')
+            ->sharedLock()
             ->first(['id']);
 
         $template = $connection->table('tenant_pg_templates')
             ->where('id', $qualifiedTemplate->templateId)
             ->where('version', $qualifiedTemplate->templateVersion)
             ->where('status', 'ready')
-            ->lock('FOR UPDATE')
+            ->sharedLock()
             ->first(['id']);
 
         if ($cluster === null || $template === null) {
@@ -175,7 +181,7 @@ final readonly class ClaimResource implements ProvisioningClaim
             throw new ClaimConflict('The signup key is invalid.');
         }
 
-        if (! $this->isCanonicalUuid($request->clusterId) || ! $this->isCanonicalUuid($request->templateId)) {
+        if (! CanonicalIntent::uuid($request->clusterId) || ! CanonicalIntent::uuid($request->templateId)) {
             throw new ClaimConflict('The cluster and template identifiers must be canonical UUIDs.');
         }
 
@@ -194,24 +200,6 @@ final readonly class ClaimResource implements ProvisioningClaim
             || ($request->expectedManifestHash !== null && ! hash_equals($request->expectedManifestHash, $qualifiedTemplate->artifactDigest))) {
             throw new ClaimUnavailable('The template proof does not match the request.');
         }
-    }
-
-    private function advisoryLockId(string $requestKey): string
-    {
-        $bytes = substr(hash('sha256', "tenant:signup:v1:{$requestKey}", binary: true), 0, 8);
-
-        $unpacked = unpack('q', strrev($bytes));
-
-        if ($unpacked === false || ! is_int($unpacked[1] ?? null)) {
-            throw new ClaimUnavailable('The signup advisory lock could not be derived.');
-        }
-
-        return (string) $unpacked[1];
-    }
-
-    private function isCanonicalUuid(string $value): bool
-    {
-        return preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/D', $value) === 1;
     }
 
     private function isNamedSignupKeyViolation(QueryException $exception): bool

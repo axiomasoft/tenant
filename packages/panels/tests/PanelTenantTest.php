@@ -231,4 +231,119 @@ it('converts unavailable pinned projections into ContextDenied', function (strin
         ->toThrow(ContextDenied::class)
         ->and($host->seen)->toBe([])
         ->and($host->rig->runtime->current()->kind)->toBe(ContextKind::Missing);
-})->with([['other', 'A'], ['acct', 'global'], ['acct', 'system']]);
+})->with([['other', 'A'], ['acct', 'global'], ['acct', 'system'], ['acct', 'GLOBAL'], ['acct', 'System']]);
+
+it('refuses case and whitespace reserved scopes for active and non-canonical scopes for central contexts', function (bool $central, string $projected): void {
+    $host = $this->app->make(PanelHost::class);
+    $host->projection = static fn (): ScopeRef => new ScopeRef($projected);
+    $selection = $central ? Selection::central(new ProfileRef('php-scoped', 1)) : RuntimeRig::selection('A');
+
+    expect(fn () => $this->app->make(PanelTenant::class)->run('control', $selection, new PanelUser, RuntimeRig::purpose(), static fn (): null => null))
+        ->toThrow(ContextDenied::class)
+        ->and($host->seen)->toBe([])
+        ->and($host->rig->runtime->current()->kind)->toBe(ContextKind::Missing);
+})->with([
+    [false, 'GLOBAL'],
+    [false, 'System'],
+    [false, ' global '],
+    [false, '   '],
+    [true, 'GLOBAL'],
+    [true, 'System'],
+    [true, ' global '],
+]);
+
+it('rejects unaccepted subjects and invalid scope requirements before activating tenant facilities', function (): void {
+    $host = $this->app->make(PanelHost::class);
+    $bridge = $this->app->make(PanelTenant::class);
+
+    // Wrong subject rejected before runtime activation in run() and in admit().
+    expect(fn () => $bridge->run('workspace', RuntimeRig::selection('A'), new stdClass, RuntimeRig::purpose(), static fn (): null => null))
+        ->toThrow(ContextDenied::class);
+    expect($host->rig->resolver->lookups)->toBe([])->and($host->seen)->toBe([]);
+
+    // Whitespace scope type/id rejected before activation.
+    foreach ([['   ', '7'], ['team', '   ']] as [$type, $id]) {
+        expect(fn () => $bridge->run('workspace', RuntimeRig::selection('A'), new PanelUser, RuntimeRig::purpose(), static fn (): null => null, $type, $id))
+            ->toThrow(ContextDenied::class);
+    }
+
+    // AssignmentScopeMode::None rejects non-null scope before activation.
+    expect(fn () => $bridge->run('control', RuntimeRig::selection('A'), new PanelUser, RuntimeRig::purpose(), static fn (): null => null, 'team', '7'))
+        ->toThrow(ContextDenied::class);
+
+    // AssignmentScopeMode::Required rejects null scope before activation.
+    expect(fn () => $bridge->run('required-scope', RuntimeRig::selection('A'), new PanelUser, RuntimeRig::purpose(), static fn (): null => null))
+        ->toThrow(ContextDenied::class);
+
+    expect($host->rig->resolver->lookups)->toBe([])->and($host->seen)->toBe([]);
+
+    // Unaccepted subject is also refused in admit() without invoking scope resolver or admitter.
+    $host->rig->tenant->run(RuntimeRig::selection('A'), RuntimeRig::purpose(), function () use ($bridge, $host): void {
+        expect(fn (): AdmissionResult => $bridge->admit('workspace', new stdClass))->toThrow(ContextDenied::class);
+        expect($host->seen)->toBe([]);
+    });
+
+    // Empty scopeTypes() allows any non-empty scope when scopeMode permits scopes.
+    $admitted = $bridge->run('wildcard-scope', RuntimeRig::selection('A'), new PanelUser, RuntimeRig::purpose(), static fn (ContextState $context, AdmissionResult $admission): AdmissionResult => $admission, 'region', 'sg-1');
+    expect($admitted->scopeType)->toBe('region')->and($admitted->scopeId)->toBe('sg-1');
+});
+
+it('detects same-tenant frame leaks and transient context switches during panel admission', function (string $stage, string $attack): void {
+    $host = $this->app->make(PanelHost::class);
+    $bridge = $this->app->make(PanelTenant::class);
+
+    $host->rig->tenant->run(RuntimeRig::selection('A'), RuntimeRig::purpose(), function () use ($host, $bridge, $stage, $attack): void {
+        $leaked = null;
+        $mutate = function () use ($host, $attack, &$leaked): void {
+            if ($attack === 'same-tenant-leak') {
+                $leaked = $host->rig->enter('A');
+            } else {
+                $temp = $host->rig->enter('B');
+                $host->rig->tenant->restore($temp);
+            }
+        };
+
+        if ($stage === 'projection') {
+            $host->projection = function () use ($mutate): ScopeRef {
+                $mutate();
+
+                return new ScopeRef('acct:A');
+            };
+        } else {
+            $host->membership = function () use ($mutate): bool {
+                $mutate();
+
+                return true;
+            };
+        }
+
+        try {
+            expect(fn (): AdmissionResult => $bridge->admit('workspace', new PanelUser))->toThrow(ContextDenied::class);
+        } finally {
+            if ($leaked !== null) {
+                $host->rig->tenant->restore($leaked);
+            }
+        }
+    });
+
+    expect($host->rig->runtime->current()->kind)->toBe(ContextKind::Missing);
+})->with(['projection', 'admission'])->with(['same-tenant-leak', 'transient-switch']);
+
+it('admits central panels with system scope when RuntimeScopeResolver uses centralScope system', function (): void {
+    $host = $this->app->make(PanelHost::class);
+    $scopes = new RuntimeScopeResolver($host->rig->runtime, centralScope: 'system');
+    $this->app->instance(PanelScopeResolver::class, new RuntimePanelScopeResolver($scopes));
+    $bridge = $this->app->make(PanelTenant::class);
+
+    $scopeId = $bridge->run(
+        'control',
+        Selection::central(new ProfileRef('php-scoped', 1)),
+        new PanelUser,
+        RuntimeRig::purpose(),
+        static fn (ContextState $context, AdmissionResult $admission): string => $admission->tenant->id(),
+    );
+
+    expect($scopeId)->toBe('system')
+        ->and($host->seen[0][0])->toBe('system')
+        ->and($host->rig->runtime->current()->kind)->toBe(ContextKind::Missing);
+});

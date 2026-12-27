@@ -28,11 +28,14 @@ final class GenerationGuard
     {
         $this->check();
         ($this->lease)(1);
-        $closed = false;
+        $state = new class
+        {
+            public bool $closed = false;
+        };
 
-        return function () use (&$closed): void {
-            if (! $closed) {
-                $closed = true;
+        return function () use ($state): void {
+            if (! $state->closed) {
+                $state->closed = true;
                 ($this->lease)(-1);
             }
         };

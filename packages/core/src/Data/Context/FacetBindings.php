@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tenant\Data\Context;
 
+use InvalidArgumentException;
 use LogicException;
 use OutOfBoundsException;
 use Packman\Attributes\Api;
@@ -20,7 +21,34 @@ final readonly class FacetBindings
     /** @param array<string, FacetAccess> $facets */
     public function __construct(array $facets)
     {
-        $this->facets = ArraySnapshot::copy($facets);
+        $this->facets = self::snapshot($facets);
+    }
+
+    /**
+     * @param  array<mixed>  $facets
+     * @return array<string, FacetAccess>
+     */
+    private static function snapshot(array $facets): array
+    {
+        $snapshot = [];
+        foreach (ArraySnapshot::copy($facets) as $key => $facet) {
+            if (! is_string($key) || ! $facet instanceof FacetAccess) {
+                throw new InvalidArgumentException('Facet bindings must map string keys to FacetAccess instances');
+            }
+            $snapshot[$key] = $facet;
+        }
+
+        return $snapshot;
+    }
+
+    public function has(CapabilityId $id): bool
+    {
+        return isset($this->facets[$id->id]);
+    }
+
+    public function get(CapabilityId $id): ?FacetAccess
+    {
+        return $this->facets[$id->id] ?? null;
     }
 
     public function require(CapabilityId $id): FacetAccess

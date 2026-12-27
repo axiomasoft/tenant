@@ -39,12 +39,18 @@ final readonly class ContextState
 
     public static function missing(): self
     {
-        return new self(ContextKind::Missing);
+        /** @var ?self $missing */
+        static $missing = null;
+
+        return $missing ??= new self(ContextKind::Missing);
     }
 
     public static function central(): self
     {
-        return new self(ContextKind::Central);
+        /** @var ?self $central */
+        static $central = null;
+
+        return $central ??= new self(ContextKind::Central);
     }
 
     public static function active(IsolationContext $context): self

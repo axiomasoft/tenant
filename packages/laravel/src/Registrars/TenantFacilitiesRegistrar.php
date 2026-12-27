@@ -4,9 +4,7 @@ declare(strict_types=1);
 
 namespace Tenant\Laravel\Registrars;
 
-use Illuminate\Cache\ArrayStore;
 use Illuminate\Cache\CacheManager;
-use Illuminate\Cache\RedisStore;
 use Illuminate\Cache\Repository as CacheRepository;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Auth\Middleware\AuthenticatesRequests;
@@ -14,36 +12,30 @@ use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Contracts\Http\Kernel as HttpKernelContract;
 use Illuminate\Database\Connection;
-use Illuminate\Database\Connectors\PostgresConnector;
 use Illuminate\Database\DatabaseManager;
-use Illuminate\Filesystem\FilesystemManager;
 use Illuminate\Foundation\Http\Kernel as HttpKernel;
-use Illuminate\Redis\RedisManager;
 use Illuminate\Session\Middleware\StartSession;
 use Illuminate\Session\SessionManager;
-use Illuminate\Session\Store as SessionStore;
 use Illuminate\View\Middleware\ShareErrorsFromSession;
 use Override;
 use Packman\Attributes\Spi;
 use Packman\Attributes\SpiKind;
 use Packman\Foundation\Contracts\PackageRegistrar;
-use PDO;
-use Tenant\Data\Verification\BindingVerificationInput;
-use Tenant\Exceptions\TenantFailure;
 use Tenant\Laravel\Configuration\TenantOptions;
-use Tenant\Laravel\Data\ResourceDescriptor;
+use Tenant\Laravel\Contracts\Storage\ResourceStorage;
 use Tenant\Laravel\Enums\RuntimeProfile;
 use Tenant\Laravel\Http\ScopeSessionToResource;
-use Tenant\Laravel\Internal\Cache\GuardedCache;
+use Tenant\Laravel\Internal\Cache\GuardedCacheDriver;
 use Tenant\Laravel\Internal\Configuration\FrameworkConfig;
-use Tenant\Laravel\Internal\Database\GuardedConnection;
+use Tenant\Laravel\Internal\Console\ConsoleCommandProbe;
+use Tenant\Laravel\Internal\Database\DatabaseRoutePolicy;
+use Tenant\Laravel\Internal\Database\GuardedPostgresDriver;
 use Tenant\Laravel\Internal\Facilities\GuardedSessionHandler;
+use Tenant\Laravel\Internal\Facilities\NativeSessionHandlerFactory;
 use Tenant\Laravel\Internal\Facilities\SessionGeneration;
 use Tenant\Laravel\Internal\Runtime\LaravelRuntimeFactory;
-use Tenant\Laravel\Internal\Storage\LocalStorage;
-use Tenant\Laravel\Laravel\ConsoleCommandProbe;
+use Tenant\Laravel\Laravel\StorageDriverRegistry;
 use Tenant\Runtime\SafeTenantRuntime;
-use Throwable;
 
 /**
  * Registers guarded database, cache, session, local storage, and HTTP session-binding middleware.
@@ -54,10 +46,21 @@ final class TenantFacilitiesRegistrar implements PackageRegistrar
     #[Override]
     public function register(Application $app): void
     {
-        $app->scoped('tenant.storage', static fn (Container $app): LocalStorage => new LocalStorage(
-            FrameworkConfig::service($app, 'filesystem', FilesystemManager::class),
-            FrameworkConfig::service($app, SafeTenantRuntime::class, SafeTenantRuntime::class)->guard(),
-            LaravelRuntimeFactory::descriptor($app),
+        $app->singletonIf(StorageDriverRegistry::class, static fn (): StorageDriverRegistry => new StorageDriverRegistry);
+
+        $app->scoped('tenant.storage', static function (Container $container) use ($app): ResourceStorage {
+            $guard = FrameworkConfig::service($container, SafeTenantRuntime::class, SafeTenantRuntime::class)->guard();
+            $scope = LaravelRuntimeFactory::descriptor($container);
+            $options = FrameworkConfig::service($container, TenantOptions::class, TenantOptions::class);
+            $registry = FrameworkConfig::service($container, StorageDriverRegistry::class, StorageDriverRegistry::class);
+
+            return $registry->resolve($options->storageDriver, $app, $scope, $guard);
+        });
+
+        $app->scopedIf(ResourceStorage::class, static fn (Container $container): ResourceStorage => FrameworkConfig::service(
+            $container,
+            'tenant.storage',
+            ResourceStorage::class,
         ));
     }
 
@@ -72,104 +75,25 @@ final class TenantFacilitiesRegistrar implements PackageRegistrar
         $options = FrameworkConfig::service($app, TenantOptions::class, TenantOptions::class);
 
         if ($options->runtimeProfile === RuntimeProfile::PgDatabase) {
-            FrameworkConfig::service($app, 'db', DatabaseManager::class)->extend('tenant-guarded-pgsql', static function (array $config, string $name) use ($app, $owner, $options): Connection {
-                $guard = $owner->guard();
-                $config = FrameworkConfig::asMap($config);
-                $config['driver'] = 'pgsql';
-                $config['name'] = $name;
-
-                $database = $config['database'] ?? null;
-                $prefix = $config['prefix'] ?? '';
-                if (! is_string($database) || ! is_string($prefix)) {
-                    throw new TenantFailure('facility_configuration');
-                }
-
-                $pdoOptions = self::validatedNonPersistentOptions($config['options'] ?? null);
-                $effectiveConfig = $config;
-                $effectiveConfig['options'] = $pdoOptions;
-
-                return new GuardedConnection(static function () use ($app, $effectiveConfig, $options, $owner): PDO {
-                    foreach (['connect_via_database', 'connect_via_port', 'search_path', 'schema', 'server_options'] as $forbidden) {
-                        if (array_key_exists($forbidden, $effectiveConfig)) {
-                            throw new TenantFailure('facility_configuration');
-                        }
-                    }
-                    $descriptor = LaravelRuntimeFactory::descriptor($app);
-                    if (! $descriptor instanceof ResourceDescriptor) {
-                        throw new TenantFailure('unsupported_capability');
-                    }
-                    self::validatedNonPersistentOptions($descriptor->route['options'] ?? null);
-                    self::validatedNonPersistentOptions($descriptor->options['options'] ?? null);
-
-                    foreach (['host', 'database', 'username', 'password'] as $key) {
-                        if (! isset($effectiveConfig[$key], $descriptor->route[$key]) || $effectiveConfig[$key] !== $descriptor->route[$key]) {
-                            throw new TenantFailure('facility_configuration');
-                        }
-                    }
-                    foreach (['port', 'sslmode', 'sslcert', 'sslkey', 'sslrootcert'] as $key) {
-                        if (($effectiveConfig[$key] ?? null) !== ($descriptor->route[$key] ?? null)) {
-                            throw new TenantFailure('facility_configuration');
-                        }
-                    }
-                    $expected = $owner->current()->context->binding ?? throw new TenantFailure('missing');
-                    $verifier = LaravelRuntimeFactory::connectionVerifier($app);
-                    $input = new BindingVerificationInput($expected, $descriptor);
-
-                    $port = array_key_exists('port', $effectiveConfig) ? $effectiveConfig['port'] : 5432;
-                    if ((! is_int($port) && (! is_string($port) || preg_match('/\A[0-9]+\z/D', $port) !== 1))
-                        || (int) $port < 1 || (int) $port > 65535) {
-                        throw new TenantFailure('facility_configuration');
-                    }
-
-                    $pdo = (new PostgresConnector)->connect([
-                        ...$effectiveConfig,
-                        'port' => (int) $port,
-                        'search_path' => $options->effectiveDatabaseSearchPath(),
-                    ]);
-                    try {
-                        if ($pdo->getAttribute(PDO::ATTR_PERSISTENT) !== false) {
-                            throw new TenantFailure('facility_configuration');
-                        }
-                        $verifier->verifyConnection($input, $pdo);
-                    } catch (Throwable $failure) {
-                        $pdo = null;
-                        throw $failure;
-                    }
-
-                    return $pdo;
-                }, $database, $prefix, $effectiveConfig, $guard);
-            });
+            $postgresDriver = new GuardedPostgresDriver($app, $owner, $options);
+            FrameworkConfig::service($app, 'db', DatabaseManager::class)->extend(
+                'tenant-guarded-pgsql',
+                static fn (array $config, string $name): Connection => $postgresDriver->make($config, $name),
+            );
         }
 
-        FrameworkConfig::service($app, 'cache', CacheManager::class)->extend('tenant-guarded', function (Container $container, array $config) use ($owner): CacheRepository {
-            $guard = $owner->guard();
-            $prefix = $config['prefix'] ?? '';
-            $connection = $config['connection'] ?? '';
-            $lockConnection = $config['lock_connection'] ?? $connection;
-
-            if (! is_string($prefix) || ! is_string($connection) || ! is_string($lockConnection)) {
-                throw new TenantFailure('facility_configuration');
-            }
-
-            $raw = match ($config['tenant_driver'] ?? null) {
-                'array' => new ArrayStore,
-                'redis' => new RedisStore(FrameworkConfig::service($container, 'redis', RedisManager::class), $prefix, $connection),
-                default => throw new TenantFailure('facility_configuration'),
-            };
-
-            if ($raw instanceof RedisStore) {
-                $raw->setLockConnection($lockConnection);
-            }
-
-            return new CacheRepository(new GuardedCache($raw, $guard));
-        });
+        $cacheDriver = new GuardedCacheDriver($owner);
+        FrameworkConfig::service($app, 'cache', CacheManager::class)->extend(
+            'tenant-guarded',
+            fn (Container $container, array $config): CacheRepository => $cacheDriver->make($container, $config),
+        );
 
         $config = new FrameworkConfig(static fn (): ConfigRepository => FrameworkConfig::service($app, 'config', ConfigRepository::class));
 
         if ($options->facilities->database) {
             $config->set('database.connections.tenant', ['driver' => 'tenant-guarded-pgsql']);
             $databases = FrameworkConfig::service($app, 'db', DatabaseManager::class);
-            $databases->purge('tenant');
+            DatabaseRoutePolicy::purgeTenantConnections($databases);
             $databases->setDefaultConnection('tenant');
         }
 
@@ -192,15 +116,10 @@ final class TenantFacilitiesRegistrar implements PackageRegistrar
             $generation = FrameworkConfig::service($app, SessionGeneration::class, SessionGeneration::class);
 
             foreach (['file', 'redis'] as $driver) {
-                $sessions->extend($driver, function () use ($app, $driver, $generation): GuardedSessionHandler {
-                    $fresh = new SessionManager($app)->driver($driver);
-
-                    if (! $fresh instanceof SessionStore) {
-                        throw new TenantFailure('facility_configuration');
-                    }
-
-                    return $generation->guard($fresh->getHandler());
-                });
+                $sessions->extend(
+                    $driver,
+                    fn (): GuardedSessionHandler => $generation->guard(NativeSessionHandlerFactory::create($app, $driver)),
+                );
             }
 
             $sessions->driver();
@@ -221,22 +140,5 @@ final class TenantFacilitiesRegistrar implements PackageRegistrar
                 );
             }
         });
-    }
-
-    /** @return array<int|string, mixed> */
-    private static function validatedNonPersistentOptions(mixed $rawOptions): array
-    {
-        if ($rawOptions === null) {
-            return [PDO::ATTR_PERSISTENT => false];
-        }
-
-        if (! is_array($rawOptions)
-            || (array_key_exists(PDO::ATTR_PERSISTENT, $rawOptions) && $rawOptions[PDO::ATTR_PERSISTENT] !== false)) {
-            throw new TenantFailure('facility_configuration');
-        }
-
-        $rawOptions[PDO::ATTR_PERSISTENT] = false;
-
-        return $rawOptions;
     }
 }

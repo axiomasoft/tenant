@@ -28,7 +28,7 @@ final readonly class ProcessBoundary
     {
         // No exception can be caught by a business handler to resume this process.
         error_log('tenant boundary stopped pid='.getmypid());
-        if (PHP_SAPI === 'fpm-fcgi' && function_exists('posix_kill')) {
+        if (in_array(PHP_SAPI, ['fpm-fcgi', 'litespeed', 'apache2handler'], true) && function_exists('posix_kill')) {
             $pid = getmypid();
             posix_kill($pid === false ? throw new LogicException('Process PID unavailable') : $pid, 9);
         }

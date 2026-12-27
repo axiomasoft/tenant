@@ -12,11 +12,17 @@ final class ResourceScopeValidation
 {
     public static function assertValid(string $prefix, string $durableRoot, string $ephemeralRoot, string $sessionRoot): void
     {
-        if ($prefix === ':' || ! str_ends_with($prefix, ':') || str_contains($prefix, "\0")) {
+        if ($prefix === ':'
+            || str_starts_with($prefix, ':')
+            || ! str_ends_with($prefix, ':')
+            || str_starts_with(strtolower($prefix), 'denied:')
+            || preg_match('/[\x00-\x1f\x7f]/', $prefix) === 1) {
             throw new InvalidArgumentException('facility_configuration');
         }
         foreach ([$durableRoot, $ephemeralRoot, $sessionRoot] as $root) {
-            if (! str_starts_with($root, '/') || str_contains($root, "\0") || in_array('..', explode('/', $root), true)) {
+            if (! str_starts_with($root, '/')
+                || preg_match('/[\x00-\x1f\x7f]/', $root) === 1
+                || in_array('..', explode('/', $root), true)) {
                 throw new InvalidArgumentException('facility_configuration');
             }
         }

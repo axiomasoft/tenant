@@ -14,7 +14,7 @@ use Packman\Attributes\Api;
 use PDO;
 use Tenant\Data\Verification\BindingExpectation;
 use Tenant\Data\Verification\BindingVerificationInput;
-use Tenant\Postgres\Data\Binding\ClusterRouteCatalog;
+use Tenant\Postgres\Contracts\Binding\ClusterRouteResolver;
 use Tenant\Postgres\Data\Binding\PhysicalAccess;
 use Tenant\Postgres\Data\Provisioning\ResourceSnapshot;
 use Tenant\Postgres\Enums\OperationStatus;
@@ -24,8 +24,10 @@ use Tenant\Postgres\Exceptions\ResourceQuarantined;
 use Tenant\Postgres\Internal\Binding\PostgresBindingVerifier;
 use Tenant\Postgres\Internal\Database\DbRow;
 use Tenant\Postgres\Internal\Database\MarkerWriter;
+use Tenant\Postgres\Internal\Database\PostgresIdentifier;
 use Tenant\Postgres\Internal\Database\PostgresRoute;
 use Tenant\Postgres\Internal\Database\ResourceStatus;
+use Tenant\Postgres\Internal\Database\SessionTimeouts;
 use Tenant\Postgres\Internal\Lifecycle\LifecycleJournal;
 use Tenant\Postgres\Internal\Recovery\AnchorHistory;
 use Tenant\Postgres\Internal\Recovery\PhysicalFence;
@@ -45,7 +47,11 @@ final readonly class RecoveryOperator
         private Closure $managementRoute,
         private string $runtimeRole,
         private ?Closure $runtimeRoute = null,
-        private ?ClusterRouteCatalog $clusters = null,
+        private ?ClusterRouteResolver $clusters = null,
+        private ?ConnectionFactory $connectionFactory = null,
+        private ?int $connectTimeoutSeconds = null,
+        private ?int $lockTimeoutMs = null,
+        private ?int $statementTimeoutMs = null,
     ) {}
 
     public function admit(RecoveryIntent $intent, Admission $admission): RecoveryPlan
@@ -68,13 +74,15 @@ final readonly class RecoveryOperator
     public function quarantine(RecoveryPlan $plan, Admission $admission): string
     {
         $admission->assertAllowed($plan->intent->purpose, $plan->intent->targetResourceRef);
-        if ($plan->intentDigest !== $plan->intent->digest() || $plan->externalGeneration !== $this->journal->assertHistory() || serialize($this->admit($plan->intent, $admission)) !== serialize($plan)) {
+        if ($plan->intentDigest !== $plan->intent->digest()
+            || $plan->externalGeneration !== $this->journal->assertHistory()
+            || ! self::samePlan($this->admit($plan->intent, $admission), $plan)) {
             throw new ResourceQuarantined('Stale or altered recovery plan.');
         }
         $this->target($plan->intent);
         $names = $this->catalogDatabaseNames();
 
-        return $this->fenced($names, 0, function () use ($plan): string {
+        return $this->fenced($names, function () use ($plan): string {
             // An advisory fence alone is insufficient: exclude known live delayed backends.
             foreach (['tenant_pg_lifecycle_operations', 'tenant_pg_provision_attempts'] as $table) {
                 if ($this->catalog->table($table)->whereIn('status', [OperationStatus::Accepted->value, OperationStatus::Running->value, OperationStatus::Unknown->value])->exists()) {
@@ -114,29 +122,22 @@ final readonly class RecoveryOperator
             }
             $route = ($this->managementRoute)($row);
             $rowDatabase = DbRow::str($row, 'database_name');
-            $routePort = $route['port'] ?? 5432;
             $routeHost = $route['host'] ?? null;
             if (! PostgresRoute::isDirect($route)
                 || ($route['database'] ?? null) !== $rowDatabase
                 || ! is_string($routeHost)
                 || $routeHost === ''
-                || (! is_int($routePort) && ! is_string($routePort))
-                || (int) $routePort < 1
-                || (int) $routePort > 65535
-                || preg_match('/^[A-Za-z0-9_]{1,63}$/D', $this->runtimeRole) !== 1) {
+                || PostgresRoute::normalizePort($route['port'] ?? 5432) === null
+                || ! PostgresIdentifier::isValid($this->runtimeRole)) {
                 throw new ResourceQuarantined('Recovery route mismatch.');
             }
             if ($this->clusters !== null) {
-                $expectedMgmt = $this->clusters->managementRouteFor(DbRow::str($row, 'cluster_id'), $rowDatabase);
-                $expectedPort = $expectedMgmt['port'] ?? 5432;
-                if ((! is_int($expectedPort) && ! is_string($expectedPort))
-                    || $routeHost !== ($expectedMgmt['host'] ?? null)
-                    || (int) $routePort !== (int) $expectedPort
-                    || $route['database'] !== ($expectedMgmt['database'] ?? null)) {
+                $expectedMgmt = $this->clusters->route(DbRow::str($row, 'cluster_id'))->managementRouteFor($rowDatabase);
+                if (! PostgresRoute::sameEndpoint($route, $expectedMgmt, matchDatabase: true)) {
                     throw new ResourceQuarantined('Recovery route does not match cluster management catalog.');
                 }
             }
-            $route = PostgresRoute::enforceNonPersistent($route);
+            $route = SessionTimeouts::withConnectTimeout(PostgresRoute::enforceNonPersistent($route), $this->connectTimeoutSeconds);
             $pdo = (new PostgresConnector)->connect($route);
             try {
                 SchemaSearchPath::default()->apply($pdo);
@@ -153,7 +154,7 @@ final readonly class RecoveryOperator
                 new RecoveryTarget($this->catalog)->claim($row, $incarnation, $revision, $generation);
                 // Reuse the provisioning exact-marker CAS writer; restore is a different expected
                 // source marker, not a second stamping engine.
-                $writer = new MarkerWriter(new ConnectionFactory(new Container), $route, $this->runtimeRole, $generation, $marker, $fence);
+                $writer = new MarkerWriter($this->connectionFactory ?? new ConnectionFactory(new Container), $route, $this->runtimeRole, $generation, $marker, $fence);
                 $writer->stamp(new ResourceSnapshot($rowRef, $incarnation, DbRow::int($row, 'template_version'), DbRow::str($row, 'cluster_id'), $rowDatabase));
                 $expected = ['protocol' => 'tenant.binding/1', 'owner_id' => 'tenant-postgres', 'resource_ref' => $rowRef, 'incarnation' => $incarnation, 'recovery_generation' => $generation];
                 $afterStmt = $pdo->query('SELECT protocol,owner_id,resource_ref,incarnation,recovery_generation FROM public.tenant_binding');
@@ -202,7 +203,7 @@ final readonly class RecoveryOperator
         }
         AnchorHistory::assertComplete($this->catalog, $anchor);
         $names = $this->catalogDatabaseNames();
-        $this->fenced($names, 0, function () use ($generation): void {
+        $this->fenced($names, function () use ($generation): void {
             if ($this->catalog->table('tenant_pg_lifecycle_operations')->whereIn('status', [OperationStatus::Accepted->value, OperationStatus::Running->value, OperationStatus::Unknown->value])->exists() || $this->catalog->table('tenant_pg_provision_attempts')->whereIn('status', [OperationStatus::Accepted->value, OperationStatus::Running->value, OperationStatus::Unknown->value])->exists()) {
                 throw new ResourceQuarantined('Restored operations need reconciliation.');
             }
@@ -222,7 +223,16 @@ final readonly class RecoveryOperator
         if ($row === null || DbRow::str($row, 'recovery_generation') !== $r->recoveryGeneration || $r->recoveryGeneration !== $this->journal->assertHistory()) {
             throw new ResourceQuarantined('Replacement generation differs.');
         }
-        $verifier = new PostgresBindingVerifier($this->catalog, $this->runtimeRoute, $this->journal->recoveryAnchor(), maintenance: true, clusters: $this->clusters);
+        $verifier = new PostgresBindingVerifier(
+            $this->catalog,
+            $this->runtimeRoute,
+            $this->journal->recoveryAnchor(),
+            maintenance: true,
+            clusters: $this->clusters,
+            connectTimeoutSeconds: $this->connectTimeoutSeconds,
+            lockTimeoutMs: $this->lockTimeoutMs,
+            statementTimeoutMs: $this->statementTimeoutMs,
+        );
         $verifier->verify(new BindingVerificationInput(new BindingExpectation($r->resourceRef, $r->incarnation, $r->routeRevision), new PhysicalAccess(PostgresRoute::enforceNonPersistent(($this->runtimeRoute)($row)))));
     }
 
@@ -244,8 +254,25 @@ final readonly class RecoveryOperator
     {
         return array_values(array_map(
             static fn (mixed $name): string => is_string($name) ? $name : throw new ResourceQuarantined('Invalid catalog database name.'),
-            $this->catalog->table('tenant_pg_resources')->orderBy('database_name')->pluck('database_name')->all(),
+            $this->catalog->table('tenant_pg_resources')->whereNotNull('database_name')->orderBy('database_name')->pluck('database_name')->all(),
         ));
+    }
+
+    private static function samePlan(RecoveryPlan $expected, RecoveryPlan $actual): bool
+    {
+        return $expected->intentDigest === $actual->intentDigest
+            && $expected->externalGeneration === $actual->externalGeneration
+            && $expected->steps === $actual->steps
+            && $expected->intent->kind === $actual->intent->kind
+            && $expected->intent->archiveRef->exportId === $actual->intent->archiveRef->exportId
+            && get_object_vars($expected->intent->archiveRef->operation) === get_object_vars($actual->intent->archiveRef->operation)
+            && $expected->intent->archiveHash === $actual->intent->archiveHash
+            && $expected->intent->targetResourceRef === $actual->intent->targetResourceRef
+            && $expected->intent->targetIncarnation === $actual->intent->targetIncarnation
+            && $expected->intent->targetClusterId === $actual->intent->targetClusterId
+            && $expected->intent->targetDatabase === $actual->intent->targetDatabase
+            && $expected->intent->purpose === $actual->intent->purpose
+            && get_object_vars($expected->archive) === get_object_vars($actual->archive);
     }
 
     /**
@@ -255,12 +282,13 @@ final readonly class RecoveryOperator
      * @param  Closure(): T  $work
      * @return T
      */
-    private function fenced(array $names, int $offset, Closure $work): mixed
+    private function fenced(array $names, Closure $work): mixed
     {
-        if ($offset === count($names)) {
-            return $work();
-        }
+        $keys = array_map(
+            static fn (string $name): string => 'tenant:physical:'.$name,
+            array_values(array_unique($names)),
+        );
 
-        return new PhysicalFence($this->catalog)->run($names[$offset], fn (): mixed => $this->fenced($names, $offset + 1, $work));
+        return new PhysicalFence($this->catalog)->runKeys($keys, $work);
     }
 }

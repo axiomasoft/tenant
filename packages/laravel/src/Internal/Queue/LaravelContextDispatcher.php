@@ -16,27 +16,35 @@ use Tenant\Exceptions\TenantFailure;
 use Tenant\Laravel\Queue\ContextDispatcher;
 use Tenant\Laravel\Queue\QueueRegistry;
 use Tenant\Laravel\Queue\ScalarJob;
+use WeakMap;
 
 /** @internal Explicit capture plus fresh enqueue admission under the original target. */
 #[Internal]
 final readonly class LaravelContextDispatcher implements ContextDispatcher
 {
-    public function __construct(private TenantRuntime $runtime, private ContextCodec $codec, private QueueRegistry $registry, private QueueManager $queues) {}
+    /** @var WeakMap<ContextReference, string> */
+    private WeakMap $encoded;
+
+    public function __construct(private TenantRuntime $runtime, private ContextCodec $codec, private QueueRegistry $registry, private QueueManager $queues)
+    {
+        $this->encoded = new WeakMap;
+    }
 
     public function freezeTenant(ContextReference $reference, Purpose $purpose): FrozenDispatch
     {
         if ($reference->mode === IsolationMode::Central) {
             throw new TenantFailure('denied');
         }
-        $this->codec->encode($reference);
+        $wire = $this->codec->encode($reference);
         $this->runtime->run($this->registry->selection($reference), $purpose, static fn (): null => null);
+        $this->encoded[$reference] = $wire;
 
         return new FrozenDispatch($reference, $purpose);
     }
 
     public function freezeCentral(Purpose $purpose): FrozenDispatch
     {
-        return new FrozenDispatch(new ContextReference(['schema' => 'tenant.context/1', 'mode' => IsolationMode::Central->value, 'profileId' => $this->registry->centralProfile->id, 'profileVersion' => $this->registry->centralProfile->version, 'extensions' => []]), $purpose);
+        return new FrozenDispatch(ContextReference::central($this->registry->centralProfile), $purpose);
     }
 
     public function enqueue(FrozenDispatch $intent, object $job): void
@@ -49,7 +57,13 @@ final readonly class LaravelContextDispatcher implements ContextDispatcher
         $this->runtime->run($this->registry->selection($intent->reference, $job->handler), $intent->purpose, function () use ($intent, $job): void {
             $this->registry->admit($job->producer, $job->handler, $intent->purpose, $job->data);
         });
-        $data = FrozenIntent::payload($intent, $job, $this->codec, $this->registry);
-        $this->queues->connection($job->connection)->push(ScalarHandler::class.'@fire', $data, $job->queue);
+        $wire = $this->encoded[$intent->reference] ?? null;
+        $data = FrozenIntent::payload($intent, $job, $this->codec, $this->registry, $wire);
+        $connection = $this->queues->connection($job->connection);
+        if ($job->delay !== null) {
+            $connection->later($job->delay, ScalarHandler::class.'@fire', $data, $job->queue);
+        } else {
+            $connection->push(ScalarHandler::class.'@fire', $data, $job->queue);
+        }
     }
 }

@@ -7,15 +7,16 @@ namespace Tenant\Postgres\Internal\Lifecycle;
 use Closure;
 use DateTimeImmutable;
 use Illuminate\Database\Connection;
+use Illuminate\Database\Connectors\ConnectionFactory;
 use Illuminate\Support\Str;
 use Packman\Attributes\Internal;
 use Tenant\Exceptions\Context\ContextUnavailable;
 use Tenant\Exceptions\Verification\StaleIncarnation;
 use Tenant\Postgres\Admission;
 use Tenant\Postgres\ArchiveManifest;
+use Tenant\Postgres\Contracts\Binding\ClusterRouteResolver;
 use Tenant\Postgres\Contracts\Lifecycle\ArchiveStore;
 use Tenant\Postgres\Contracts\Lifecycle\RecoveryAnchor;
-use Tenant\Postgres\Data\Binding\ClusterRouteCatalog;
 use Tenant\Postgres\DeleteIntent;
 use Tenant\Postgres\Enums\ExportState;
 use Tenant\Postgres\Enums\ObservedEffect;
@@ -34,6 +35,7 @@ use Tenant\Postgres\Internal\Claim\OperationKeys;
 use Tenant\Postgres\Internal\Database\DbRow;
 use Tenant\Postgres\Internal\Database\PostgresIdentifier;
 use Tenant\Postgres\Internal\Database\ResourceStatus;
+use Tenant\Postgres\Internal\Recovery\AnchorHistory;
 use Tenant\Postgres\Internal\Recovery\PhysicalFence;
 use Tenant\Postgres\OperationKey;
 use Tenant\Postgres\OperationReceipt;
@@ -48,6 +50,10 @@ final readonly class LifecycleJournal
 
     private ClusterTargets $targets;
 
+    private DualFence $fences;
+
+    private ArchiveVerifier $archiveVerifier;
+
     /** @param Closure(object):void $verifyBinding Exact marker/role verification through the owner.
      * @param ?Closure(string,object,object):bool $policy Trusted retention/maintenance policy, no default entitlement.
      * @param ?Closure(string,object):void $checkpoint Fault observation seam; never an effect executor. */
@@ -58,10 +64,17 @@ final readonly class LifecycleJournal
         ?RecoveryAnchor $anchor = null,
         private ?Closure $policy = null,
         ?Closure $checkpoint = null,
-        ?ClusterRouteCatalog $clusters = null,
+        ?ClusterRouteResolver $clusters = null,
+        private bool $forceDropOnDelete = false,
+        ?ConnectionFactory $connectionFactory = null,
+        ?int $connectTimeoutSeconds = null,
+        ?int $lockTimeoutMs = null,
+        ?int $statementTimeoutMs = null,
     ) {
         $this->operations = new LifecycleOperations($connection, $anchor, $checkpoint);
-        $this->targets = new ClusterTargets($connection, $clusters);
+        $this->targets = new ClusterTargets($connection, $clusters, $connectionFactory, $connectTimeoutSeconds, $lockTimeoutMs, $statementTimeoutMs);
+        $this->fences = new DualFence($connection, $this->targets);
+        $this->archiveVerifier = new ArchiveVerifier($this->operations, $archives);
     }
 
     public function request(ExportIntent|DeleteIntent $intent, OperationKey $key, Admission $admission): OperationReceipt
@@ -90,7 +103,7 @@ final readonly class LifecycleJournal
         $status = DbRow::str($r, 'status');
         $this->operations->resource($r, allowDeleted: in_array($kind, ['delete', 'drop_unactivated'], true) && in_array($status, [OperationStatus::Succeeded->value, OperationStatus::Cancelled->value], true));
         if ($kind === 'export' && $status === OperationStatus::Succeeded->value) {
-            $this->verifiedArchive($r);
+            $this->archiveVerifier->verifyRecorded($r);
         }
 
         return $this->operations->receipt($r);
@@ -118,7 +131,7 @@ final readonly class LifecycleJournal
             throw new OriginalOperationMissing('Original export reference mismatch.');
         }
         $state = ExportState::fromOperation(DbRow::operationStatus($r));
-        $manifest = $state === ExportState::Ready ? $this->verifiedArchive($r) : null;
+        $manifest = $state === ExportState::Ready ? $this->archiveVerifier->verifyRecorded($r) : null;
 
         return new ExportReceipt($ref, $state, $manifest);
     }
@@ -178,7 +191,7 @@ final readonly class LifecycleJournal
                 if ($manifest === null) {
                     return $this->unknown($r);
                 }
-                $this->assertArchive($r, $manifest);
+                $this->archiveVerifier->assertMatches($r, $manifest);
                 $fence();
 
                 return $this->publish($r, $manifest, ObservedEffect::Archived->value);
@@ -187,7 +200,7 @@ final readonly class LifecycleJournal
             if ($this->targets->database(DbRow::str($r, 'database_name'), $clusterId) !== null) {
                 return $this->unknown($r);
             }
-            $this->verifiedDeleteArchive($r);
+            $this->archiveVerifier->verifyForDelete($r);
             $this->assertPolicy($r);
             $fence();
 
@@ -280,10 +293,15 @@ final readonly class LifecycleJournal
             ];
             $r['intent_digest'] = CanonicalIntent::digest(['inputDigest' => $r['input_digest'], 'clusterBinding' => $r['cluster_id'], 'database' => $r['database_name'], 'routeRevision' => $r['route_revision'], 'recoveryGeneration' => $generation]);
             if ($kind === 'delete') {
-                $this->verifiedDeleteArchive((object) $r);
+                $this->archiveVerifier->verifyForDelete((object) $r);
             }
             // Anchor is write-ahead: an interrupted registration leaves an orphan that fails closed.
-            $this->operations->recoveryAnchor()->remember($r['key_hash'], ['operationId' => $r['id'], 'intentDigest' => $r['intent_digest'], 'resourceRef' => $r['resource_ref'], 'incarnation' => $r['incarnation'], 'generation' => $generation]);
+            AnchorHistory::remember(
+                $this->connection,
+                $this->operations->recoveryAnchor(),
+                'tenant_pg_lifecycle_operations',
+                $r,
+            );
             $this->operations->table()->insert($r);
 
             return $this->operations->receipt((object) $r);
@@ -293,113 +311,110 @@ final readonly class LifecycleJournal
     private function execute(string $id, Admission $admission): OperationReceipt
     {
         $row = $this->operations->find($id);
+        $clusterId = DbRow::str($row, 'cluster_id');
+        $databaseName = DbRow::str($row, 'database_name');
+        $operation = $row;
 
-        return new PhysicalFence($this->connection)->run(DbRow::str($row, 'database_name'), function (Closure $catalogFence) use ($id, $admission): OperationReceipt {
-            $r = $this->operations->find($id);
-            $this->guard($r, $catalogFence);
-            $rKind = DbRow::str($r, 'kind');
-            $rResourceRef = DbRow::str($r, 'resource_ref');
-            $rIncarnation = DbRow::str($r, 'incarnation');
-            $rDatabaseName = DbRow::str($r, 'database_name');
-            $clusterId = DbRow::str($r, 'cluster_id');
-            $admission->assertAllowed($rKind, $rResourceRef);
-            if (DbRow::str($r, 'status') !== OperationStatus::Accepted->value) {
-                return $this->operations->receipt($r);
+        return $this->fences->run(
+            $clusterId,
+            $databaseName,
+            function (Connection $target, Closure $fence) use ($id, &$operation, $admission): OperationReceipt {
+                return $this->runFencedOperation($id, $operation, $target, $fence, $admission);
+            },
+            beforeTarget: function (Closure $catalogFence) use ($id, &$operation, $admission): ?OperationReceipt {
+                $operation = $this->operations->find($id);
+                $this->guard($operation, $catalogFence);
+                $kind = DbRow::str($operation, 'kind');
+                $admission->assertAllowed($kind, DbRow::str($operation, 'resource_ref'));
+                if (DbRow::str($operation, 'status') !== OperationStatus::Accepted->value) {
+                    return $this->operations->receipt($operation);
+                }
+                ($this->verifyBinding)($this->operations->resource($operation));
+                if ($kind === 'delete') {
+                    $this->archiveVerifier->verifyForDelete($operation);
+                }
+
+                return null;
+            },
+        );
+    }
+
+    /** @param Closure(): void $fence */
+    private function runFencedOperation(string $id, object $r, Connection $target, Closure $fence, Admission $admission): OperationReceipt
+    {
+        $rKind = DbRow::str($r, 'kind');
+        $rResourceRef = DbRow::str($r, 'resource_ref');
+        $rIncarnation = DbRow::str($r, 'incarnation');
+        $rDatabaseName = DbRow::str($r, 'database_name');
+        $database = $this->targets->databaseOn($target, $rDatabaseName) ?? throw new ClaimUnavailable('Physical target missing before submission.');
+        $databaseOidRaw = DbRow::raw($database, 'oid');
+        $databaseOid = (is_int($databaseOidRaw) || is_string($databaseOidRaw)) ? (string) $databaseOidRaw : throw new ClaimUnavailable('Database OID missing.');
+        $backend = $target->selectOne('SELECT pid,backend_start::text AS started FROM pg_stat_activity WHERE pid=pg_backend_pid()');
+        if (! is_object($backend)) {
+            throw new ClaimUnavailable('Backend identity unavailable.');
+        }
+        $rId = DbRow::str($r, 'id');
+        $this->connection->transaction(function () use ($rId, $rResourceRef, $rIncarnation, $rKind, $databaseOid, $backend): void {
+            if ($this->operations->table()->where('id', $rId)->where('status', OperationStatus::Accepted->value)->where('cancel_requested', false)->update(['status' => OperationStatus::Running->value, 'attempt_generation' => 1, 'receipt_version' => 2, 'database_oid' => $databaseOid, 'backend_pid' => DbRow::raw($backend, 'pid'), 'backend_start' => DbRow::str($backend, 'started')]) !== 1) {
+                throw new ClaimUnavailable('Attempt changed before submission.');
             }
-            ($this->verifyBinding)($this->operations->resource($r));
-            if ($rKind === 'delete') {
-                $this->verifiedDeleteArchive($r);
+            $updated = $this->connection->table('tenant_pg_resources')
+                ->where('resource_ref', $rResourceRef)
+                ->where('incarnation', $rIncarnation)
+                ->whereNull('deleted_at')
+                ->update(['status' => $rKind === 'export' ? ResourceStatus::Exporting->value : ResourceStatus::Deleting->value]);
+            if ($updated !== 1) {
+                throw new ClaimUnavailable('Resource changed before submission.');
             }
-
-            return $this->targets->run($clusterId, function (Connection $target) use (
-                $catalogFence,
-                $id,
-                $r,
-                $rKind,
-                $rResourceRef,
-                $rIncarnation,
-                $rDatabaseName,
-                $admission,
-            ): OperationReceipt {
-                $runWork = function (Closure $targetFence) use (
-                    $catalogFence,
-                    $target,
-                    $id,
-                    $r,
-                    $rKind,
-                    $rResourceRef,
-                    $rIncarnation,
-                    $rDatabaseName,
-                    $admission,
-                ): OperationReceipt {
-                    $fence = static function () use ($catalogFence, $targetFence): void {
-                        $catalogFence();
-                        $targetFence();
-                    };
-                    $fence();
-                    $database = $this->targets->databaseOn($target, $rDatabaseName) ?? throw new ClaimUnavailable('Physical target missing before submission.');
-                    $databaseOidRaw = DbRow::raw($database, 'oid');
-                    $databaseOid = (is_int($databaseOidRaw) || is_string($databaseOidRaw)) ? (string) $databaseOidRaw : throw new ClaimUnavailable('Database OID missing.');
-                    $backend = $target->selectOne('SELECT pid,backend_start::text AS started FROM pg_stat_activity WHERE pid=pg_backend_pid()');
-                    if (! is_object($backend)) {
-                        throw new ClaimUnavailable('Backend identity unavailable.');
-                    }
-                    $rId = DbRow::str($r, 'id');
-                    $this->connection->transaction(function () use ($rId, $rResourceRef, $rIncarnation, $rKind, $databaseOid, $backend): void {
-                        if ($this->operations->table()->where('id', $rId)->where('status', OperationStatus::Accepted->value)->where('cancel_requested', false)->update(['status' => OperationStatus::Running->value, 'attempt_generation' => 1, 'receipt_version' => 2, 'database_oid' => $databaseOid, 'backend_pid' => DbRow::raw($backend, 'pid'), 'backend_start' => DbRow::str($backend, 'started')]) !== 1) {
-                            throw new ClaimUnavailable('Attempt changed before submission.');
-                        }
-                        $this->connection->table('tenant_pg_resources')->where('resource_ref', $rResourceRef)->where('incarnation', $rIncarnation)->update(['status' => $rKind === 'export' ? ResourceStatus::Exporting->value : ResourceStatus::Deleting->value]);
-                    });
-                    $r = $this->operations->find($id);
-                    try {
-                        $this->operations->checkpoint('before-effect', $r);
-                        $this->guard($r, $fence);
-                        $admission->assertAllowed($rKind, $rResourceRef);
-                        $this->assertPolicy($r);
-                        if (DbRow::bool($this->operations->find($id), 'cancel_requested')) {
-                            return $this->publish($r, null, ObservedEffect::None->value);
-                        }
-                        if ($rKind === 'export') {
-                            $archives = $this->archives ?? throw new ArchiveUnverified('Archive store required.');
-                            $manifest = $archives->write($this->operations->resource($r), $id, DbRow::str($r, 'export_id'), DbRow::str($r, 'destination_ref'));
-                            $this->operations->checkpoint('after-export', $r);
-                            $this->guard($r, $fence);
-                            $this->assertArchive($r, $manifest);
-
-                            return $this->publish($r, $manifest, ObservedEffect::Archived->value);
-                        }
-                        $this->verifiedDeleteArchive($r);
-                        ($this->verifyBinding)($this->operations->resource($r));
-                        $this->guard($r, $fence);
-                        $now = $this->targets->databaseOn($target, $rDatabaseName);
-                        $nowOid = $now === null ? null : DbRow::raw($now, 'oid');
-                        if ($now === null || (! is_int($nowOid) && ! is_string($nowOid)) || (string) $nowOid !== DbRow::optStr($r, 'database_oid')) {
-                            throw new ClaimUnavailable('Original database changed before DROP.');
-                        }
-                        // Direct pinned PDO: Illuminate must never reconnect/retry a lost DDL reply.
-                        $pdo = $target->getPdo();
-                        $fence();
-                        $pdo->exec('DROP DATABASE '.PostgresIdentifier::quote($rDatabaseName));
-                        $this->operations->checkpoint('after-drop', $r);
-                        $this->guard($r, $fence);
-                        if ($this->targets->databaseOn($target, $rDatabaseName) !== null) {
-                            throw new ClaimUnavailable('DROP has not been observed.');
-                        }
-
-                        return $this->publish($r, null, ObservedEffect::Dropped->value);
-                    } catch (Throwable $e) {
-                        try {
-                            $this->unknown($this->operations->find($id));
-                        } catch (Throwable) {
-                        }
-                        throw $e;
-                    }
-                };
-
-                return PhysicalFence::runTarget($target, $this->connection, $rDatabaseName, $runWork);
-            });
         });
+        $r = $this->operations->find($id);
+        try {
+            $this->operations->checkpoint('before-effect', $r);
+            $this->guard($r, $fence);
+            $admission->assertAllowed($rKind, $rResourceRef);
+            $this->assertPolicy($r);
+            if (DbRow::bool($this->operations->find($id), 'cancel_requested')) {
+                return $this->publish($r, null, ObservedEffect::None->value);
+            }
+            if ($rKind === 'export') {
+                $archives = $this->archives ?? throw new ArchiveUnverified('Archive store required.');
+                $manifest = $archives->write($this->operations->resource($r), $id, DbRow::str($r, 'export_id'), DbRow::str($r, 'destination_ref'));
+                $this->operations->checkpoint('after-export', $r);
+                $this->guard($r, $fence);
+                $this->archiveVerifier->assertMatches($r, $manifest);
+
+                return $this->publish($r, $manifest, ObservedEffect::Archived->value);
+            }
+            $this->archiveVerifier->verifyForDelete($r);
+            ($this->verifyBinding)($this->operations->resource($r));
+            $this->guard($r, $fence);
+            $expectedOid = DbRow::optStr($r, 'database_oid');
+            if ($expectedOid === null || $expectedOid === '') {
+                throw new ClaimUnavailable('Original database OID missing before DROP.');
+            }
+            $this->targets->assertSafeToDrop($target, $rDatabaseName, $expectedOid);
+            // Direct pinned PDO: Illuminate must never reconnect/retry a lost DDL reply.
+            $pdo = $target->getPdo();
+            $fence();
+            $dropSql = 'DROP DATABASE '.PostgresIdentifier::quote($rDatabaseName);
+            if ($this->forceDropOnDelete) {
+                $dropSql .= ' WITH (FORCE)';
+            }
+            $pdo->exec($dropSql);
+            $this->operations->checkpoint('after-drop', $r);
+            $this->guard($r, $fence);
+            if ($this->targets->databaseOn($target, $rDatabaseName) !== null) {
+                throw new ClaimUnavailable('DROP has not been observed.');
+            }
+
+            return $this->publish($r, null, ObservedEffect::Dropped->value);
+        } catch (Throwable $e) {
+            try {
+                $this->unknown($this->operations->find($id));
+            } catch (Throwable) {
+            }
+            throw $e;
+        }
     }
 
     private function publish(object $r, ?ArchiveManifest $manifest, string $effect): OperationReceipt
@@ -425,12 +440,16 @@ final readonly class LifecycleJournal
             }
             $this->operations->table()->where('id', $id)->update($changes);
             $target = ['status' => $effect === ObservedEffect::Dropped->value ? ResourceStatus::Deleted->value : ($cancel ? ResourceStatus::Quarantined->value : ResourceStatus::Exported->value)];
+            $resourceQuery = $this->connection->table('tenant_pg_resources')
+                ->where('resource_ref', $resourceRef)
+                ->where('incarnation', $incarnation)
+                ->whereNull('deleted_at');
             if ($effect === ObservedEffect::Dropped->value) {
                 $target['deleted_at'] = new DateTimeImmutable;
                 $target['capacity_released'] = true;
+                $resourceQuery->where('capacity_released', false);
             }
-            $updated = $this->connection->table('tenant_pg_resources')
-                ->where('resource_ref', $resourceRef)->where('incarnation', $incarnation)->whereNull('deleted_at')->update($target);
+            $updated = $resourceQuery->update($target);
             if ($updated !== 1) {
                 throw new ClaimUnavailable('Resource changed before publication.');
             }
@@ -458,63 +477,6 @@ final readonly class LifecycleJournal
         });
 
         return $this->operations->receipt($this->operations->find($id));
-    }
-
-    private function verifiedDeleteArchive(object $r): ArchiveManifest
-    {
-        $exportRefRaw = DbRow::optStr($r, 'export_ref');
-        if ($exportRefRaw === null) {
-            throw new ArchiveUnverified('archive_unverified: retention requires original export');
-        }
-        $ref = DbRow::exportRef($exportRefRaw);
-        $export = $this->operations->find($ref->operation->operationId);
-        $rRef = DbRow::str($r, 'resource_ref');
-        $rIncarnation = DbRow::str($r, 'incarnation');
-        if (DbRow::str($export, 'kind') !== 'export'
-            || DbRow::str($export, 'status') !== OperationStatus::Succeeded->value
-            || DbRow::optStr($export, 'export_id') !== $ref->exportId
-            || DbRow::str($export, 'key_namespace') !== $ref->operation->namespace
-            || DbRow::str($export, 'resource_ref') !== $rRef
-            || DbRow::str($export, 'incarnation') !== $rIncarnation
-            || $ref->operation->resourceRef !== $rRef
-            || $ref->operation->incarnation !== $rIncarnation
-            || DbRow::str($export, 'route_revision') !== DbRow::str($r, 'route_revision')
-            || DbRow::str($export, 'recovery_generation') !== DbRow::str($r, 'recovery_generation')) {
-            throw new ArchiveUnverified('archive_unverified: original export binding differs');
-        }
-        // Preserve the source guarantee: a newer interrupted export invalidates older readiness.
-        if ($this->operations->table()->where('resource_ref', $rRef)->where('incarnation', $rIncarnation)->where('kind', 'export')->where('id', '>', DbRow::str($export, 'id'))->exists()) {
-            throw new ArchiveUnverified('archive_unverified: newer export supersedes original readiness');
-        }
-
-        return $this->verifiedArchive($export);
-    }
-
-    private function verifiedArchive(object $r): ArchiveManifest
-    {
-        $manifestJson = DbRow::optStr($r, 'manifest');
-        if ($manifestJson === null) {
-            throw new ArchiveUnverified('archive_unverified: manifest unavailable');
-        }
-        $m = DbRow::manifest($manifestJson);
-        $this->assertArchive($r, $m);
-
-        return $m;
-    }
-
-    private function assertArchive(object $r, ArchiveManifest $m): void
-    {
-        if ($m->operationId !== DbRow::str($r, 'id')
-            || $m->exportId !== DbRow::optStr($r, 'export_id')
-            || $m->resourceRef !== DbRow::str($r, 'resource_ref')
-            || $m->incarnation !== DbRow::str($r, 'incarnation')
-            || $m->routeRevision !== DbRow::str($r, 'route_revision')
-            || $m->recoveryGeneration !== DbRow::str($r, 'recovery_generation')
-            || $m->destinationRef !== DbRow::optStr($r, 'destination_ref')
-            || $this->archives === null
-            || ! $this->archives->verify($m)) {
-            throw new ArchiveUnverified('archive_unverified: bytes or original ownership differ');
-        }
     }
 
     /** @param Closure(): void $fence */
@@ -547,7 +509,7 @@ final readonly class LifecycleJournal
             $intent = new ExportIntent(DbRow::str($r, 'resource_ref'), DbRow::str($r, 'incarnation'), DbRow::str($r, 'destination_ref'), DbRow::str($r, 'retention_ref'));
         } else {
             $exportRefJson = DbRow::optStr($r, 'export_ref');
-            $ref = $exportRefJson === null ? null : DbRow::exportRef($exportRefJson);
+            $ref = $exportRefJson === null ? null : CatalogPayloadDecoder::exportRef($exportRefJson);
             $intent = new DeleteIntent(DbRow::str($r, 'resource_ref'), DbRow::str($r, 'incarnation'), $ref, DbRow::str($r, 'purpose_ref'));
         }
         if ($this->policy === null || ($this->policy)($kind, $intent, $this->operations->resource($r, allowDeleted: true)) !== true) {

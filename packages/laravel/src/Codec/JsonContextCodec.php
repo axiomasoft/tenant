@@ -62,7 +62,9 @@ final readonly class JsonContextCodec implements ContextCodec
         $data['extensions'] = $extensions;
         ksort($data, SORT_STRING);
         $json = json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
-        $this->decode($json);
+        if (strlen($json) > 16384) {
+            throw new InvalidArgumentException('Invalid context JSON');
+        }
 
         return $json;
     }

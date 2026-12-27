@@ -13,13 +13,23 @@ use Tenant\Panels\Contracts\PanelScopeResolver;
 use Tenant\Panels\TenantPanelsServiceProvider;
 use Tenant\Panels\Tests\Fixtures\ControlPanel;
 use Tenant\Panels\Tests\Fixtures\PanelHost;
+use Tenant\Panels\Tests\Fixtures\RequiredScopePanel;
+use Tenant\Panels\Tests\Fixtures\WildcardScopePanel;
 use Tenant\Panels\Tests\Fixtures\WorkspacePanel;
 
 abstract class PanelTestCase extends PackageTestCase
 {
     protected function getPackageProviders($app): array
     {
-        return [PackmanServiceProvider::class, PanelsServiceProvider::class, TenantPanelsServiceProvider::class, WorkspacePanel::class, ControlPanel::class];
+        return [
+            PackmanServiceProvider::class,
+            PanelsServiceProvider::class,
+            TenantPanelsServiceProvider::class,
+            WorkspacePanel::class,
+            ControlPanel::class,
+            RequiredScopePanel::class,
+            WildcardScopePanel::class,
+        ];
     }
 
     protected function defineEnvironment($app): void

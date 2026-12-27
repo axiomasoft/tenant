@@ -10,6 +10,7 @@ use Illuminate\Support\Str;
 use Packman\Attributes\Internal;
 use Tenant\Postgres\Admission;
 use Tenant\Postgres\Contracts\Lifecycle\RecoveryAnchor;
+use Tenant\Postgres\Contracts\Provisioning\TemplateIntegrityVerifier as TemplateIntegrityVerifierContract;
 use Tenant\Postgres\Data\Provisioning\ClaimRequest;
 use Tenant\Postgres\Data\Provisioning\ResourceSnapshot;
 use Tenant\Postgres\Enums\ObservedEffect;
@@ -23,6 +24,7 @@ use Tenant\Postgres\Internal\Database\PostgresIdentifier;
 use Tenant\Postgres\Internal\Database\ResourceStatus;
 use Tenant\Postgres\Internal\Database\TemplateClonePostgreSQLManager;
 use Tenant\Postgres\Internal\Database\TemplateIntegrityVerifier;
+use Tenant\Postgres\Internal\Lifecycle\OperationReceiptMapper;
 use Tenant\Postgres\Internal\Recovery\AnchorHistory;
 use Tenant\Postgres\Internal\Recovery\PhysicalFence;
 use Tenant\Postgres\OperationKey;
@@ -34,11 +36,27 @@ use Throwable;
 #[Internal]
 final readonly class ProvisionJournal
 {
-    /** @param Closure(ResourceSnapshot): void $verifyBinding */
-    public function __construct(private Connection $connection, private TemplateIntegrityVerifier $integrity, private Closure $verifyBinding, private ?RecoveryAnchor $anchor = null) {}
+    private ?TemplateIntegrityVerifier $accountIntegrity;
 
-    public function register(ProvisionIntent $intent, OperationKey $key, ResourceSnapshot $snapshot, string $templateDatabase, Admission $admission): OperationReceipt
-    {
+    /** @param Closure(ResourceSnapshot): void $verifyBinding */
+    public function __construct(
+        private Connection $connection,
+        private TemplateIntegrityVerifierContract $integrity,
+        private Closure $verifyBinding,
+        private ?RecoveryAnchor $anchor = null,
+        ?TemplateIntegrityVerifier $accountIntegrity = null,
+    ) {
+        $this->accountIntegrity = $accountIntegrity ?? ($integrity instanceof TemplateIntegrityVerifier ? $integrity : null);
+    }
+
+    public function register(
+        ProvisionIntent $intent,
+        OperationKey $key,
+        ResourceSnapshot $snapshot,
+        string $templateDatabase,
+        Admission $admission,
+        ?string $verifiedGeneration = null,
+    ): OperationReceipt {
         $admission->assertAllowed('provision', $intent->hostIntentRef);
         if ($snapshot->clusterId !== $intent->clusterId || $snapshot->templateVersion !== $intent->templateVersion) {
             throw new ClaimConflict('Snapshot differs from intent.');
@@ -51,11 +69,11 @@ final readonly class ProvisionJournal
         $keyHash = $key->storageKey();
         $digest = $intent->digest();
 
-        return $this->connection->transaction(function () use ($intent, $key, $snapshot, $templateDatabase, $keyHash, $digest): OperationReceipt {
+        return $this->connection->transaction(function () use ($intent, $key, $snapshot, $templateDatabase, $keyHash, $digest, $verifiedGeneration): OperationReceipt {
             OperationKeys::lock($this->connection, $key, false);
-            if ($this->anchor !== null) {
-                AnchorHistory::assertCurrent($this->connection, $this->anchor);
-            }
+            $generation = $this->anchor !== null
+                ? ($verifiedGeneration ?? AnchorHistory::assertCurrent($this->connection, $this->anchor))
+                : null;
             $r = $this->connection->table('tenant_pg_provision_attempts')->where('key_hash', $keyHash)->lockForUpdate()->first();
             if ($r !== null) {
                 if (DbRow::str($r, 'key_namespace') !== $key->namespace
@@ -72,7 +90,7 @@ final readonly class ProvisionJournal
             }
             $r = ['id' => (string) Str::uuid7(), 'key_hash' => $keyHash, 'key_namespace' => $key->namespace, 'operation_key' => $key->key, 'intent_digest' => $digest, 'host_intent_ref' => $intent->hostIntentRef, 'resource_ref' => $snapshot->resourceRef, 'incarnation' => $snapshot->incarnation, 'cluster_id' => $intent->clusterId, 'template_id' => $intent->templateId, 'template_version' => $intent->templateVersion, 'manifest_hash' => $intent->manifestHash, 'template_database' => $templateDatabase, 'database_name' => $snapshot->databaseName, 'status' => OperationStatus::Accepted->value, 'attempt_generation' => 0, 'receipt_version' => 1, 'observed_effect' => ObservedEffect::None->value, 'cancel_requested' => false];
             if ($this->anchor !== null) {
-                AnchorHistory::remember($this->connection, $this->anchor, 'tenant_pg_provision_attempts', $r);
+                AnchorHistory::remember($this->connection, $this->anchor, 'tenant_pg_provision_attempts', $r, $generation);
             }
             $this->connection->table('tenant_pg_provision_attempts')->insert($r);
 
@@ -127,7 +145,7 @@ final readonly class ProvisionJournal
             } catch (Throwable $failure) {
                 // If the connection disappeared, a running row itself means unknown.
                 try {
-                    $this->connection->table('tenant_pg_provision_attempts')->where('id', $id)->where('status', OperationStatus::Running->value)->where('attempt_generation', 1)->update(['status' => OperationStatus::Unknown->value, 'receipt_version' => 3]);
+                    $this->markUnknown($id, expectedAttemptGeneration: 1);
                 } catch (Throwable) {
                 }
                 throw $failure;
@@ -152,7 +170,7 @@ final readonly class ProvisionJournal
         $admission->assertAllowed('query', DbRow::str($row, 'host_intent_ref'));
         if (DbRow::str($row, 'status') === OperationStatus::Succeeded->value) {
             $this->verifyTemplate($row);
-            $this->integrity->verifyAccount($this->snapshot($row));
+            $this->accountIntegrity?->verifyAccount($this->snapshot($row));
             ($this->verifyBinding)($this->snapshot($row));
         }
 
@@ -198,7 +216,7 @@ final readonly class ProvisionJournal
             if ($status === OperationStatus::Succeeded->value) {
                 $fence();
                 $this->verifyTemplate($r);
-                $this->integrity->verifyAccount($this->snapshot($r));
+                $this->accountIntegrity?->verifyAccount($this->snapshot($r));
                 ($this->verifyBinding)($this->snapshot($r));
                 $fence();
 
@@ -210,11 +228,11 @@ final readonly class ProvisionJournal
             try {
                 $fence();
                 $this->verifyTemplate($r);
-                $this->integrity->verifyAccount($this->snapshot($r));
+                $this->accountIntegrity?->verifyAccount($this->snapshot($r));
                 ($this->verifyBinding)($this->snapshot($r));
                 $fence();
             } catch (Throwable) {
-                $this->connection->table('tenant_pg_provision_attempts')->where('id', $id)->whereIn('status', [OperationStatus::Running->value, OperationStatus::Unknown->value])->update(['status' => OperationStatus::Unknown->value]);
+                $this->markUnknown($id);
 
                 return $this->receipt($this->find($id));
             }
@@ -230,6 +248,33 @@ final readonly class ProvisionJournal
             });
 
             return $this->receipt($this->find($id));
+        });
+    }
+
+    private function markUnknown(string $id, ?int $expectedAttemptGeneration = null): void
+    {
+        $this->connection->transaction(function () use ($id, $expectedAttemptGeneration): void {
+            $current = $this->connection->table('tenant_pg_provision_attempts')
+                ->where('id', $id)
+                ->lockForUpdate()
+                ->first();
+            if ($current === null) {
+                return;
+            }
+            $status = DbRow::str($current, 'status');
+            if ($expectedAttemptGeneration !== null) {
+                if ($status !== OperationStatus::Running->value || DbRow::int($current, 'attempt_generation') !== $expectedAttemptGeneration) {
+                    return;
+                }
+            } elseif (! in_array($status, [OperationStatus::Running->value, OperationStatus::Unknown->value], true)) {
+                return;
+            }
+            $this->connection->table('tenant_pg_provision_attempts')
+                ->where('id', $id)
+                ->update([
+                    'status' => OperationStatus::Unknown->value,
+                    'receipt_version' => DbRow::int($current, 'receipt_version') + 1,
+                ]);
         });
     }
 
@@ -298,17 +343,6 @@ final readonly class ProvisionJournal
 
     private function receipt(object $r): OperationReceipt
     {
-        return new OperationReceipt(
-            DbRow::str($r, 'id'),
-            DbRow::str($r, 'intent_digest'),
-            DbRow::str($r, 'resource_ref'),
-            DbRow::str($r, 'incarnation'),
-            DbRow::int($r, 'attempt_generation'),
-            OperationStatus::from(DbRow::str($r, 'status')),
-            DbRow::int($r, 'receipt_version'),
-            ObservedEffect::from(DbRow::str($r, 'observed_effect')),
-            DbRow::bool($r, 'cancel_requested'),
-            new OperationKey(DbRow::str($r, 'key_namespace'), DbRow::str($r, 'operation_key')),
-        );
+        return OperationReceiptMapper::fromProvisionRow($r);
     }
 }

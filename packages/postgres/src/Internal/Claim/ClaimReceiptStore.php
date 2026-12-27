@@ -12,6 +12,7 @@ use Tenant\Exceptions\Context\ContextUnavailable;
 use Tenant\Exceptions\Verification\StaleIncarnation;
 use Tenant\Postgres\Admission;
 use Tenant\Postgres\Contracts\Lifecycle\RecoveryAnchor;
+use Tenant\Postgres\Contracts\Provisioning\ProvisioningClaim;
 use Tenant\Postgres\Data\Provisioning\ClaimRequest;
 use Tenant\Postgres\Enums\ObservedEffect;
 use Tenant\Postgres\Enums\OperationStatus;
@@ -21,6 +22,7 @@ use Tenant\Postgres\Exceptions\OriginalOperationMissing;
 use Tenant\Postgres\Exceptions\ResourceQuarantined;
 use Tenant\Postgres\Internal\Database\DbRow;
 use Tenant\Postgres\Internal\Database\ResourceStatus;
+use Tenant\Postgres\Internal\Lifecycle\OperationReceiptMapper;
 use Tenant\Postgres\Internal\Recovery\AnchorHistory;
 use Tenant\Postgres\OperationKey;
 use Tenant\Postgres\OperationReceipt;
@@ -31,11 +33,11 @@ use Tenant\Postgres\ProvisionIntent;
 final readonly class ClaimReceiptStore
 {
     /** @param Closure(object): void $verifyCurrentBinding A fresh physical verifier, not a wire-supplied callback. */
-    public function __construct(private Connection $connection, private ClaimResource $claims, private Closure $verifyCurrentBinding, private ?RecoveryAnchor $anchor = null) {}
+    public function __construct(private Connection $connection, private ProvisioningClaim $claims, private Closure $verifyCurrentBinding, private ?RecoveryAnchor $anchor = null) {}
 
     public function claim(ProvisionIntent $intent, OperationKey $key, Admission $admission): OperationReceipt
     {
-        if (! $this->claims->usesConnection($this->connection)) {
+        if ($this->claims instanceof ClaimResource && ! $this->claims->usesConnection($this->connection)) {
             throw new ClaimUnavailable('Claim and receipt must use the same connection.');
         }
         $admission->assertAllowed('provision', $intent->hostIntentRef);
@@ -44,9 +46,9 @@ final readonly class ClaimReceiptStore
 
         return $this->connection->transaction(function () use ($intent, $key, $admission, $digest, $storageKey): OperationReceipt {
             OperationKeys::lock($this->connection, $key, false);
-            if ($this->anchor !== null) {
-                AnchorHistory::assertCurrent($this->connection, $this->anchor);
-            }
+            $verifiedGeneration = $this->anchor !== null
+                ? AnchorHistory::assertCurrent($this->connection, $this->anchor)
+                : null;
             $existing = $this->connection->table('tenant_pg_operations')->where('key_hash', $storageKey)->lockForUpdate()->first();
             if ($existing !== null) {
                 if (! hash_equals(DbRow::str($existing, 'intent_digest'), $digest)
@@ -56,7 +58,7 @@ final readonly class ClaimReceiptStore
                 }
                 $admission->assertAllowed('provision', DbRow::str($existing, 'host_intent_ref'));
 
-                return $this->verified($existing);
+                return $this->verified($existing, verifyAnchor: false);
             }
             // Inspect the original physical operation before touching any general pool row.
             // A retry must reveal its receipt even if another pending resource is available.
@@ -85,7 +87,10 @@ final readonly class ClaimReceiptStore
                 }
                 $originalResourceId = DbRow::str($original, 'id');
             }
-            $claim = $this->claims->claim(new ClaimRequest($storageKey, $intent->clusterId, $intent->templateId, $digest, $intent->templateVersion, $intent->manifestHash), $originalResourceId);
+            $claimRequest = new ClaimRequest($storageKey, $intent->clusterId, $intent->templateId, $digest, $intent->templateVersion, $intent->manifestHash);
+            $claim = $this->claims instanceof ClaimResource
+                ? $this->claims->claim($claimRequest, $originalResourceId)
+                : $this->claims->claim($claimRequest);
             $resource = $this->connection->table('tenant_pg_resources')->where('id', $claim->resourceId)->lockForUpdate()->first();
             if ($resource === null
                 || DbRow::raw($resource, 'deleted_at') !== null
@@ -132,7 +137,7 @@ final readonly class ClaimReceiptStore
                 throw new ResourceQuarantined('Resource activation raced with concurrent state change.');
             }
             if ($this->anchor !== null) {
-                AnchorHistory::remember($this->connection, $this->anchor, 'tenant_pg_operations', $row);
+                AnchorHistory::remember($this->connection, $this->anchor, 'tenant_pg_operations', $row, $verifiedGeneration);
             }
             $this->connection->table('tenant_pg_operations')->insert($row);
 
@@ -156,9 +161,9 @@ final readonly class ClaimReceiptStore
         return $this->verified($row);
     }
 
-    private function verified(object $row): OperationReceipt
+    private function verified(object $row, bool $verifyAnchor = true): OperationReceipt
     {
-        if ($this->anchor !== null) {
+        if ($verifyAnchor && $this->anchor !== null) {
             AnchorHistory::assertCurrent($this->connection, $this->anchor);
         }
         $resource = $this->connection->table('tenant_pg_resources')->where('id', DbRow::str($row, 'resource_id'))->first();
@@ -175,33 +180,11 @@ final readonly class ClaimReceiptStore
 
     private function provisionReceipt(object $r): OperationReceipt
     {
-        return new OperationReceipt(
-            DbRow::str($r, 'id'),
-            DbRow::str($r, 'intent_digest'),
-            DbRow::str($r, 'resource_ref'),
-            DbRow::str($r, 'incarnation'),
-            DbRow::int($r, 'attempt_generation'),
-            OperationStatus::from(DbRow::str($r, 'status')),
-            DbRow::int($r, 'receipt_version'),
-            ObservedEffect::from(DbRow::str($r, 'observed_effect')),
-            DbRow::bool($r, 'cancel_requested'),
-            new OperationKey(DbRow::str($r, 'key_namespace'), DbRow::str($r, 'operation_key')),
-        );
+        return OperationReceiptMapper::fromProvisionRow($r);
     }
 
     private function receipt(object $row): OperationReceipt
     {
-        return new OperationReceipt(
-            DbRow::str($row, 'id'),
-            DbRow::str($row, 'intent_digest'),
-            DbRow::str($row, 'resource_ref'),
-            DbRow::str($row, 'incarnation'),
-            DbRow::int($row, 'attempt_generation'),
-            OperationStatus::from(DbRow::str($row, 'status')),
-            DbRow::int($row, 'receipt_version'),
-            ObservedEffect::from(DbRow::str($row, 'observed_effect')),
-            false,
-            new OperationKey(DbRow::str($row, 'key_namespace'), DbRow::str($row, 'operation_key')),
-        );
+        return OperationReceiptMapper::fromClaimRow($row);
     }
 }

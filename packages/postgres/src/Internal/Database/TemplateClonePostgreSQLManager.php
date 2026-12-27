@@ -5,12 +5,11 @@ declare(strict_types=1);
 namespace Tenant\Postgres\Internal\Database;
 
 use Closure;
-use Illuminate\Container\Container;
 use Illuminate\Database\Connection;
-use Illuminate\Database\Connectors\ConnectionFactory;
 use Packman\Attributes\Internal;
 use RuntimeException;
 use Tenant\Postgres\Data\Provisioning\ResourceSnapshot;
+use Tenant\Postgres\Enums\CloneStrategy;
 use Tenant\Postgres\Internal\Recovery\PhysicalFence;
 
 /**
@@ -36,6 +35,10 @@ final readonly class TemplateClonePostgreSQLManager
         private ?Closure $assertFence = null,
         private ?array $managementRoute = null,
         private ?Closure $targetConnectionFactory = null,
+        private CloneStrategy $cloneStrategy = CloneStrategy::WalLog,
+        private ?int $connectTimeoutSeconds = null,
+        private ?int $lockTimeoutMs = null,
+        private ?int $statementTimeoutMs = null,
     ) {}
 
     public function createOrVerify(ResourceSnapshot $snapshot, string $templateDatabase): bool
@@ -50,8 +53,7 @@ final readonly class TemplateClonePostgreSQLManager
         }
 
         $this->fence();
-        $template = $this->integrity->assertCurrent($snapshot->templateVersion, $snapshot->clusterId);
-        $templateId = DbRow::str($template, 'id');
+        $templateId = $this->integrity->findReadyTemplateId($snapshot->templateVersion);
         $targetKey = TemplateIntegrityLock::targetKey($templateId);
 
         return new PhysicalFence($this->connection)->runKey(TemplateIntegrityLock::catalogKey($templateId), function (Closure $catalogFence) use ($snapshot, $templateDatabase, $templateId, $targetKey): bool {
@@ -61,8 +63,8 @@ final readonly class TemplateClonePostgreSQLManager
                 throw new RuntimeException('Template binding changed.');
             }
 
-            return $this->withTargetConnection(fn (Connection $target): bool => PhysicalFence::runTarget($target, $this->connection, $snapshot->databaseName, function (Closure $targetFence) use ($catalogFence, $target, $snapshot, $templateDatabase, $targetKey): bool {
-                $clone = function (Closure $templateFence) use ($catalogFence, $targetFence, $target, $snapshot, $templateDatabase, $targetKey): bool {
+            return $this->withTargetConnection(fn (Connection $target): bool => PhysicalFence::runTarget($target, $this->connection, $snapshot->databaseName, function (Closure $targetFence) use ($catalogFence, $target, $snapshot, $templateDatabase, $targetKey, $template): bool {
+                $clone = function (Closure $templateFence) use ($catalogFence, $targetFence, $target, $snapshot, $templateDatabase, $targetKey, $template): bool {
                     TemplateIntegrityLock::assertTargetIdle($target, $targetKey);
                     $assertFences = function () use ($catalogFence, $targetFence, $templateFence): void {
                         $this->fence();
@@ -75,7 +77,7 @@ final readonly class TemplateClonePostgreSQLManager
                     $assertFences();
 
                     if ($this->databaseExists($target, $snapshot->databaseName)) {
-                        $this->integrity->verifyAccount($snapshot);
+                        $this->integrity->assertAccountMatchesTemplate($snapshot, $template);
                         ($this->verifyBinding)($snapshot);
                         $assertFences();
 
@@ -84,11 +86,11 @@ final readonly class TemplateClonePostgreSQLManager
 
                     // No automatic CREATE retry: a lost connection may conceal a committed DDL.
                     $assertFences();
-                    $targetPdo->exec('CREATE DATABASE '.PostgresIdentifier::quote($snapshot->databaseName).' TEMPLATE '.PostgresIdentifier::quote($templateDatabase).' STRATEGY WAL_LOG');
+                    $targetPdo->exec('CREATE DATABASE '.PostgresIdentifier::quote($snapshot->databaseName).' TEMPLATE '.PostgresIdentifier::quote($templateDatabase).' STRATEGY '.$this->cloneStrategy->value);
                     $assertFences();
                     ($this->stampNewBinding)($snapshot);
                     $assertFences();
-                    $this->integrity->verifyAccount($snapshot);
+                    $this->integrity->assertAccountMatchesTemplate($snapshot, $template);
                     ($this->verifyBinding)($snapshot);
                     $assertFences();
 
@@ -129,38 +131,25 @@ final readonly class TemplateClonePostgreSQLManager
     private function withTargetConnection(Closure $work): mixed
     {
         if ($this->managementRoute === null) {
-            return $work($this->connection);
+            return SessionTimeouts::runOnConnection(
+                $this->connection,
+                $this->lockTimeoutMs,
+                $this->statementTimeoutMs,
+                $work,
+                restore: true,
+            );
         }
 
-        $catalogConfig = DbRow::configMap($this->connection);
-        $route = PostgresRoute::withConnectionDefaults($this->managementRoute, $catalogConfig);
-        if (! PostgresRoute::isDirect($route)) {
-            throw new RuntimeException('Cluster clone management route must be direct.');
-        }
-
-        $routePort = $route['port'] ?? 5432;
-        $catalogPort = $catalogConfig['port'] ?? 5432;
-        if (($route['host'] ?? null) === ($catalogConfig['host'] ?? null)
-            && (is_int($routePort) || is_string($routePort))
-            && (is_int($catalogPort) || is_string($catalogPort))
-            && (int) $routePort === (int) $catalogPort
-            && ($route['database'] ?? null) === ($catalogConfig['database'] ?? null)
-            && ($route['username'] ?? null) === ($catalogConfig['username'] ?? null)) {
-            return $work($this->connection);
-        }
-
-        $target = $this->targetConnectionFactory !== null
-            ? ($this->targetConnectionFactory)($route, 'tenant-pg-cluster-clone')
-            : new ConnectionFactory(new Container)->make($route, 'tenant-pg-cluster-clone');
-        try {
-            if ($target->transactionLevel() !== 0) {
-                throw new RuntimeException('Cluster clone must run outside a transaction.');
-            }
-
-            return $work($target);
-        } finally {
-            $target->disconnect();
-        }
+        return TargetConnectionRunner::run(
+            $this->connection,
+            $this->managementRoute,
+            'tenant-pg-cluster-clone',
+            $work,
+            connectionFactory: $this->targetConnectionFactory,
+            connectTimeoutSeconds: $this->connectTimeoutSeconds,
+            lockTimeoutMs: $this->lockTimeoutMs,
+            statementTimeoutMs: $this->statementTimeoutMs,
+        );
     }
 
     private function databaseExists(Connection $target, string $name): bool

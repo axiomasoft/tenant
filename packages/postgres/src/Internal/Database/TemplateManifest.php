@@ -7,13 +7,18 @@ namespace Tenant\Postgres\Internal\Database;
 use Packman\Attributes\Internal;
 use stdClass;
 use Tenant\Postgres\Exceptions\Provisioning\TemplateIntegrityException;
+use Tenant\Postgres\Internal\Crypto\Base64Url;
 
-use function base64_decode;
 use function hash;
+use function hash_equals;
 use function is_array;
+use function is_string;
 use function preg_match;
 use function sodium_crypto_sign_verify_detached;
-use function strtr;
+use function strlen;
+
+use const SODIUM_CRYPTO_SIGN_BYTES;
+use const SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES;
 
 /** @internal */
 #[Internal]
@@ -58,8 +63,11 @@ final readonly class TemplateManifest
             throw new TemplateIntegrityException('The template manifest key is not trusted.');
         }
 
-        $signature = self::decodeBase64Url($this->signature);
-        $publicKey = self::decodeBase64Url($key);
+        $signature = Base64Url::decode($this->signature, 'The template manifest has invalid base64url data.');
+        $publicKey = Base64Url::decode($key, 'The template manifest has invalid base64url data.');
+        if (strlen($signature) !== SODIUM_CRYPTO_SIGN_BYTES || strlen($publicKey) !== SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES) {
+            throw new TemplateIntegrityException('The template manifest has malformed cryptographic bytes.');
+        }
         $payload = $serializer->encode($this->payload);
         $message = "tenant-template-manifest/v1\0".$payload;
 
@@ -81,24 +89,15 @@ final readonly class TemplateManifest
         $expected = $this->payload['canonical_schema_sha256'] ?? null;
 
         if (! is_string($expected) || preg_match('/^[a-f0-9]{64}$/D', $expected) !== 1
-            || ! isset($this->payload['template_id'], $this->payload['template_version'])
+            || ! is_string($this->payload['template_id'] ?? null)
+            || ! isset($this->payload['template_version'])
+            || ! is_string($template->id ?? null)
+            || ! is_string($template->schema_hash ?? null)
             || $this->payload['template_id'] !== $template->id
             || DatabaseValue::integer($this->payload['template_version']) !== DatabaseValue::integer($template->version)
-            || $expected !== $template->schema_hash
-            || $expected !== $actualHash) {
+            || ! hash_equals($expected, $template->schema_hash)
+            || ! hash_equals($expected, $actualHash)) {
             throw new TemplateIntegrityException('The expected, recorded and actual template hashes must match.');
         }
-    }
-
-    /** @return non-empty-string */
-    private static function decodeBase64Url(string $value): string
-    {
-        $decoded = base64_decode(strtr($value, '-_', '+/'), strict: true);
-
-        if ($decoded === false || $decoded === '') {
-            throw new TemplateIntegrityException('The template manifest has invalid base64url data.');
-        }
-
-        return $decoded;
     }
 }

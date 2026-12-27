@@ -22,7 +22,9 @@ it('redacts rejected signing material in constructor exception traces', function
             new QueueRegistry([], [], [], [], $key, new ProfileRef('php-scoped', 1));
             test()->fail('Expected a rejected short signing key');
         } catch (InvalidArgumentException $error) {
-            expect(print_r($error->getTrace(), true))->not->toContain($key);
+            expect($error->getTrace()[0]['args'][4] ?? null)->toBeInstanceOf(SensitiveParameterValue::class)
+                ->and(print_r($error->getTrace()[0], true))->not->toContain($key)
+                ->and($error->getTraceAsString())->not->toContain($key);
         }
     } finally {
         ini_set('zend.exception_ignore_args', $previous);

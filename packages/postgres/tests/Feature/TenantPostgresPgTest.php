@@ -34,7 +34,7 @@ beforeEach(function (): void {
 
 it('migrates TenantPostgresSchemaSets via PackmanMigration onto PostgreSQL and runs catalog/runtime checks', function (): void {
     $migrationFiles = glob(PostgresSchema::migrationPath().'/*.php');
-    expect($migrationFiles)->toBeArray()->toHaveCount(8);
+    expect($migrationFiles)->toBeArray()->toHaveCount(9);
     foreach ($migrationFiles ?: [] as $file) {
         $migration = require $file;
         expect($migration)->toBeInstanceOf(PackmanMigration::class);
@@ -55,6 +55,22 @@ it('migrates TenantPostgresSchemaSets via PackmanMigration onto PostgreSQL and r
         expect(Schema::connection('pgsql')->hasTable($table))->toBeTrue();
     }
     expect(Schema::connection('pgsql')->hasColumn('tenant_pg_resources', 'capacity_released'))->toBeTrue();
+
+    $indexes = DB::connection('pgsql')
+        ->table('pg_indexes')
+        ->where('schemaname', 'public')
+        ->pluck('indexname')
+        ->all();
+    foreach ([
+        'tenant_pg_resources_pending_claim_idx',
+        'tenant_pg_operations_resource_id_idx',
+        'tenant_pg_operations_resource_incarnation_idx',
+        'tenant_pg_lifecycle_ops_resource_kind_idx',
+        'tenant_pg_lifecycle_ops_inflight_idx',
+        'tenant_pg_provision_attempts_inflight_idx',
+    ] as $indexName) {
+        expect($indexes)->toContain($indexName);
+    }
 
     expect($this->app->make(SchemaMigrator::class)->migrateSets(['axiomasoft/tenant-postgres:tenant-postgres'], 'pgsql'))
         ->toBe([]);

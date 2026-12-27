@@ -66,3 +66,21 @@ it('freezes queue allowlists and handler callbacks even when host inputs contain
         ->and(fn () => $registry->authorize('foreign:producer', 'host:handler', new Purpose('foreign:work')))
         ->toThrow(TenantFailure::class, 'denied');
 });
+
+it('rejects malformed profile, extension, and handler shapes during construction', function (): void {
+    $key = str_repeat('k', 32);
+    $central = new ProfileRef('php-scoped', 1);
+
+    expect(static fn (): QueueRegistry => new QueueRegistry([''], [], [], [], $key, $central))
+        ->toThrow(InvalidArgumentException::class)
+        ->and(static fn (): QueueRegistry => new QueueRegistry([], ['php-scoped' => ['version' => 0, 'modes' => ['tenant']]], [], [], $key, $central))
+        ->toThrow(InvalidArgumentException::class)
+        ->and(static fn (): QueueRegistry => new QueueRegistry([], ['php-scoped' => ['version' => 1, 'modes' => ['bogus']]], [], [], $key, $central))
+        ->toThrow(InvalidArgumentException::class)
+        ->and(static fn (): QueueRegistry => new QueueRegistry([], [], ['host:ext' => ['version' => 1, 'refs' => 'bad']], [], $key, $central))
+        ->toThrow(InvalidArgumentException::class)
+        ->and(static fn (): QueueRegistry => new QueueRegistry([], [], [], ['host:handler' => ['producer' => 'p', 'purposes' => [], 'extensions' => [], 'admit' => 'not-closure', 'handle' => static function (): void {}]], $key, $central))
+        ->toThrow(InvalidArgumentException::class)
+        ->and(static fn (): QueueRegistry => new QueueRegistry([], [], [], ['host:handler' => ['producer' => 'p', 'purposes' => [], 'extensions' => [], 'admit' => static function (): void {}, 'handle' => static function (): void {}, 'failed' => 'not-closure']], $key, $central))
+        ->toThrow(InvalidArgumentException::class);
+});

@@ -31,8 +31,12 @@ final readonly class PhysicalAccessFactory implements FacetAccessFactory
             throw new InvalidArgumentException('PostgreSQL route must be direct and non-persistent.');
         }
 
-        if (array_key_exists('options', $options) && $options['options'] !== null && ! is_array($options['options'])) {
-            throw new InvalidArgumentException('Invalid PDO options in facet options.');
+        if (array_key_exists('options', $options) && $options['options'] !== null) {
+            if (! is_array($options['options'])) {
+                throw new InvalidArgumentException('Invalid PDO options in facet options.');
+            }
+            $routeOptions = is_array($route['options'] ?? null) ? $route['options'] : [];
+            $route['options'] = array_replace($routeOptions, $options['options']);
         }
 
         $signedRoute = null;

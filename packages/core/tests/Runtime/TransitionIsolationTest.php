@@ -2,14 +2,22 @@
 
 declare(strict_types=1);
 
+use Tenant\Composition\CompositionBuilder;
+use Tenant\Contracts\Runtime\Facility;
+use Tenant\Contracts\Runtime\FrameState;
+use Tenant\Contracts\Runtime\ParticipantFactory;
 use Tenant\Contracts\Runtime\PhaseContext;
+use Tenant\Contracts\Runtime\RestoreContext;
+use Tenant\Data\Composition\ParticipantDeclaration;
 use Tenant\Data\Context\ContextState;
 use Tenant\Data\Runtime\FrameToken;
 use Tenant\Data\Runtime\RuntimeObservation;
 use Tenant\Enums\ContextKind;
 use Tenant\Enums\ObservationKind;
+use Tenant\Enums\ParticipantStage;
 use Tenant\Exceptions\Runtime\ConcurrentEntry;
 use Tenant\Exceptions\Runtime\StaleHandle;
+use Tenant\Runtime\SafeTenantRuntime;
 use TenantTests\Check;
 use TenantTests\RuntimeRig;
 
@@ -82,3 +90,69 @@ it('refuses cloning an open phase capability to extend its lifetime', function (
 
     expect($rig->tenant->current()->kind)->toBe(ContextKind::Missing);
 })->with([false, true]);
+
+it('separates PhaseContext and RestoreContext interfaces across transition phases', function (): void {
+    $rig = new RuntimeRig(false, []);
+    $checks = [];
+    $retainedRestore = null;
+
+    $factory = new class($checks, $retainedRestore) implements ParticipantFactory
+    {
+        /**
+         * @param  array<string, bool>  $checks
+         */
+        public function __construct(private array &$checks, private ?RestoreContext &$retainedRestore) {}
+
+        public function create(): Facility
+        {
+            $checks = &$this->checks;
+            $retainedRestore = &$this->retainedRestore;
+
+            return new class($checks, $retainedRestore) implements Facility
+            {
+                /**
+                 * @param  array<string, bool>  $checks
+                 */
+                public function __construct(private array &$checks, private ?RestoreContext &$retainedRestore) {}
+
+                public function prepare(PhaseContext $context, FrameState $state): void
+                {
+                    $this->checks['prepare_not_restore'] = ! ($context instanceof RestoreContext);
+                }
+
+                public function activate(PhaseContext $context, FrameState $state): void
+                {
+                    $this->checks['activate_not_restore'] = ! ($context instanceof RestoreContext);
+                }
+
+                public function restore(RestoreContext $context, FrameState $state): void
+                {
+                    $this->checks['restore_not_phase'] = ! ($context instanceof PhaseContext);
+                    $this->retainedRestore = $context;
+                    expect(fn (): RestoreContext => clone $context)->toThrow(Error::class);
+                }
+
+                public function verify(RestoreContext $context, FrameState $state): void
+                {
+                    $this->checks['verify_not_phase'] = ! ($context instanceof PhaseContext);
+                }
+            };
+        }
+    };
+
+    $builder = new CompositionBuilder(RuntimeRig::profiles());
+    $builder->register(new ParticipantDeclaration('acme:probe', 1, ParticipantStage::Resource, [], [], [], [], [], null, $factory));
+    $runtime = new SafeTenantRuntime($rig->resolver, $builder->compile());
+
+    $token = $runtime->enter(RuntimeRig::selection('A'), RuntimeRig::purpose());
+    $runtime->restore($token);
+
+    expect($checks)->toBe([
+        'prepare_not_restore' => true,
+        'activate_not_restore' => true,
+        'restore_not_phase' => true,
+        'verify_not_phase' => true,
+    ])
+        ->and($retainedRestore)->not->toBeNull()
+        ->and(fn (): ContextState => $retainedRestore->previous())->toThrow(StaleHandle::class);
+});
