@@ -12,29 +12,29 @@
 >
     <testsuites>
         <testsuite name="Tenant">
-            <directory>packages/core/tests</directory>
+            <directory>php/core/tests</directory>
         </testsuite>
         <testsuite name="TenantLaravel">
-            <directory>packages/laravel/tests/Unit</directory>
-            <directory>packages/laravel/tests/Feature</directory>
+            <directory>php/laravel/tests/Unit</directory>
+            <directory>php/laravel/tests/Feature</directory>
         </testsuite>
         <testsuite name="TenantPostgres">
-            <directory>packages/postgres/tests</directory>
+            <directory>php/postgres/tests</directory>
         </testsuite>
         <testsuite name="Install">
             <directory>tests/install</directory>
         </testsuite>
         <testsuite name="TenantPanels">
-            <directory>packages/panels/tests</directory>
+            <directory>php/panels/tests</directory>
         </testsuite>
     </testsuites>
 
     <source>
         <include>
-            <directory>packages/core/src</directory>
-            <directory>packages/laravel/src</directory>
-            <directory>packages/postgres/src</directory>
-            <directory>packages/panels/src</directory>
+            <directory>php/core/src</directory>
+            <directory>php/laravel/src</directory>
+            <directory>php/postgres/src</directory>
+            <directory>php/panels/src</directory>
         </include>
     </source>
 

@@ -1,0 +1,27 @@
+{
+  "format": "tenant-profiles.v1",
+  "profiles": {
+    "flex": {
+      "runtime": "php",
+      "guc_prefix": null,
+      "required_scope": ["account_id", "resource_ref", "incarnation", "recovery_generation"]
+    },
+    "aifina": {
+      "runtime": "rust",
+      "guc_prefix": "axioma",
+      "required_scope": ["org_id", "active_persona"],
+      "optional_scope": ["visible_direction_ids", "read_sensitive", "sandbox", "module_epochs"]
+    },
+    "airesto": {
+      "runtime": "rust",
+      "guc_prefix": "airesto",
+      "required_scope": ["org_id", "venue_id", "seller_id", "venue_authority_epoch"]
+    },
+    "billium": {
+      "runtime": "rust",
+      "guc_prefix": "billium",
+      "required_scope": ["installation_ref", "seller_ref", "environment"],
+      "optional_scope": ["observation_scope", "intent_owner_namespace"]
+    }
+  }
+}

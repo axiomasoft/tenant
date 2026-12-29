@@ -1,0 +1,32 @@
+{
+  "format": "tenant-binding.v1",
+  "extends": "paritone/spec/v1/resource-binding.v1.json",
+  "required_core_fields": [
+    "tenant_id",
+    "subject_ref",
+    "resource_ref",
+    "purpose",
+    "mode",
+    "epochs",
+    "valid_until"
+  ],
+  "independent_epochs": [
+    "binding_version",
+    "placement_epoch",
+    "writer_epoch",
+    "policy_epoch",
+    "staff_epoch",
+    "recovery_generation",
+    "venue_authority_epoch"
+  ],
+  "access_modes": ["read", "write"],
+  "fail_closed_rules": {
+    "empty_required_field": "CONTEXT_DENIED",
+    "stale_binding_version": "STALE_BINDING",
+    "epoch_rollback": "EPOCH_MISMATCH",
+    "expired_valid_until": "CONTEXT_DENIED",
+    "unknown_profile_field": "INVALID_SCOPE",
+    "incomplete_cleanup": "UNVERIFIED_CLEANUP",
+    "dropped_active_tx": "TAINTED_CONNECTION"
+  }
+}

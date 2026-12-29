@@ -8,7 +8,7 @@
     "packages": [
         {
             "name": "axiomasoft/tenant",
-            "path": "packages/core",
+            "path": "php/core",
             "namespace": "Tenant\\",
             "profile": "php-library",
             "layer": "L1",
@@ -27,7 +27,7 @@
         },
         {
             "name": "axiomasoft/tenant-laravel",
-            "path": "packages/laravel",
+            "path": "php/laravel",
             "namespace": "Tenant\\Laravel\\",
             "profile": "laravel-package",
             "layer": "L2",
@@ -48,7 +48,7 @@
         },
         {
             "name": "axiomasoft/tenant-postgres",
-            "path": "packages/postgres",
+            "path": "php/postgres",
             "namespace": "Tenant\\Postgres\\",
             "profile": "laravel-package",
             "layer": "L2",
@@ -65,7 +65,7 @@
         },
         {
             "name": "axiomasoft/tenant-panels",
-            "path": "packages/panels",
+            "path": "php/panels",
             "namespace": "Tenant\\Panels\\",
             "profile": "laravel-package",
             "layer": "L2",

@@ -1,0 +1,74 @@
+[
+  {
+    "id": "valid_minimal_read",
+    "now_epoch_sec": 1798000000,
+    "tenant_id": "ten_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    "subject_ref": "usr_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    "resource_ref": "inst_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    "purpose": "docs:read",
+    "mode": "read",
+    "valid_until_epoch_sec": 1798003600,
+    "epochs": {"binding_version": 7, "placement_epoch": 3, "writer_epoch": 5, "policy_epoch": 2},
+    "expected": {"allowed": true, "error_code": null}
+  },
+  {
+    "id": "invalid_tenant_prefix",
+    "now_epoch_sec": 1798000000,
+    "tenant_id": "acc_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    "subject_ref": "usr_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    "resource_ref": "inst_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    "purpose": "docs:read",
+    "mode": "read",
+    "valid_until_epoch_sec": 1798003600,
+    "epochs": {"binding_version": 7, "placement_epoch": 3, "writer_epoch": 5, "policy_epoch": 2},
+    "expected": {"allowed": false, "error_code": "CONTEXT_DENIED"}
+  },
+  {
+    "id": "empty_purpose_denied",
+    "now_epoch_sec": 1798000000,
+    "tenant_id": "ten_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    "subject_ref": "usr_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    "resource_ref": "inst_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    "purpose": "",
+    "mode": "read",
+    "valid_until_epoch_sec": 1798003600,
+    "epochs": {"binding_version": 7, "placement_epoch": 3, "writer_epoch": 5, "policy_epoch": 2},
+    "expected": {"allowed": false, "error_code": "CONTEXT_DENIED"}
+  },
+  {
+    "id": "expired_binding_denied",
+    "now_epoch_sec": 1798003601,
+    "tenant_id": "ten_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    "subject_ref": "usr_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    "resource_ref": "inst_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    "purpose": "docs:read",
+    "mode": "read",
+    "valid_until_epoch_sec": 1798003600,
+    "epochs": {"binding_version": 7, "placement_epoch": 3, "writer_epoch": 5, "policy_epoch": 2},
+    "expected": {"allowed": false, "error_code": "CONTEXT_DENIED"}
+  },
+  {
+    "id": "zero_binding_version_denied",
+    "now_epoch_sec": 1798000000,
+    "tenant_id": "ten_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    "subject_ref": "usr_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    "resource_ref": "inst_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    "purpose": "docs:write",
+    "mode": "write",
+    "valid_until_epoch_sec": 1798003600,
+    "epochs": {"binding_version": 0, "placement_epoch": 3, "writer_epoch": 5, "policy_epoch": 2},
+    "expected": {"allowed": false, "error_code": "STALE_BINDING"}
+  },
+  {
+    "id": "empty_resource_ref_denied",
+    "now_epoch_sec": 1798000000,
+    "tenant_id": "ten_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    "subject_ref": "usr_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    "resource_ref": "",
+    "purpose": "docs:read",
+    "mode": "read",
+    "valid_until_epoch_sec": 1798003600,
+    "epochs": {"binding_version": 7, "placement_epoch": 3, "writer_epoch": 5, "policy_epoch": 2},
+    "expected": {"allowed": false, "error_code": "CONTEXT_DENIED"}
+  }
+]

@@ -1,0 +1,17 @@
+[package]
+name = "axioma-tenant-pg"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+axioma-tenant-core = { path = "../core" }
+sqlx.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+axioma-paritone-migrate = { path = "../../../paritone/crates/migrate" }

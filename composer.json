@@ -6,7 +6,7 @@
     "repositories": [
         {
             "type": "path",
-            "url": "packages/*",
+            "url": "php/*",
             "options": {
                 "symlink": true,
                 "reference": "config",
@@ -65,11 +65,11 @@
     },
     "autoload-dev": {
         "psr-4": {
-            "Tenant\\Core\\Tests\\": "packages/core/tests/",
-            "Tenant\\Laravel\\Tests\\": "packages/laravel/tests/",
-            "Tenant\\Postgres\\Tests\\": "packages/postgres/tests/",
-            "Tenant\\Panels\\Tests\\": "packages/panels/tests/",
-            "TenantTests\\": "packages/core/tests/Support/"
+            "Tenant\\Core\\Tests\\": "php/core/tests/",
+            "Tenant\\Laravel\\Tests\\": "php/laravel/tests/",
+            "Tenant\\Postgres\\Tests\\": "php/postgres/tests/",
+            "Tenant\\Panels\\Tests\\": "php/panels/tests/",
+            "TenantTests\\": "php/core/tests/Support/"
         }
     },
     "minimum-stability": "dev",
@@ -94,6 +94,6 @@
         "php-api": "@php vendor/bin/packman php-api --check",
         "error-codes": "@php vendor/bin/packman error-codes --check",
         "security:audit": "@composer audit --abandoned=report --no-interaction",
-        "boundaries": "@php scripts/check-package-boundaries.php --package=packages/core"
+        "boundaries": "@php scripts/check-package-boundaries.php --package=php/core"
     }
 }

@@ -1,0 +1,16 @@
+[package]
+name = "axioma-tenant-sqlite"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+axioma-tenant-core = { path = "../core" }
+rusqlite.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

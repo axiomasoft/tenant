@@ -1,0 +1,10 @@
+{
+  "$schema": "../paritone/schemas/paritone.schema.json",
+  "package": "axiomasoft/tenant",
+  "version": "v1",
+  "migrations": "migrations/manifest.json",
+  "fixtures": {
+    "BindingValidation": 6,
+    "EpochsAndStaleness": 6
+  }
+}

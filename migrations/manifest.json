@@ -1,0 +1,17 @@
+{
+  "format": "paritone-migrations.v1",
+  "package_name": "axiomasoft/tenant",
+  "schema_namespace": "public",
+  "dialect": "pg19",
+  "owned_prefixes": ["tnt_"],
+  "owner_runtime": "rust",
+  "min_reader_version": "0.1.0",
+  "min_writer_version": "0.1.0",
+  "migrations": [
+    {
+      "version": 1,
+      "file": "001_tenant_placement_fence.sql",
+      "sha256": "40d8efca4b27647c58bc7ab8dc05f9400517e6837c8aae925e965ce483da263a"
+    }
+  ]
+}

@@ -1,0 +1,38 @@
+[
+  {
+    "id": "exact_match_allowed",
+    "expected": {"binding_version": 7, "placement_epoch": 3, "writer_epoch": 5, "policy_epoch": 2},
+    "observed": {"binding_version": 7, "placement_epoch": 3, "writer_epoch": 5, "policy_epoch": 2},
+    "result": {"allowed": true, "error_code": null}
+  },
+  {
+    "id": "binding_version_stale",
+    "expected": {"binding_version": 8, "placement_epoch": 3, "writer_epoch": 5, "policy_epoch": 2},
+    "observed": {"binding_version": 7, "placement_epoch": 3, "writer_epoch": 5, "policy_epoch": 2},
+    "result": {"allowed": false, "error_code": "STALE_BINDING"}
+  },
+  {
+    "id": "placement_epoch_rollback",
+    "expected": {"binding_version": 7, "placement_epoch": 4, "writer_epoch": 5, "policy_epoch": 2},
+    "observed": {"binding_version": 7, "placement_epoch": 3, "writer_epoch": 5, "policy_epoch": 2},
+    "result": {"allowed": false, "error_code": "EPOCH_MISMATCH"}
+  },
+  {
+    "id": "writer_epoch_fenced",
+    "expected": {"binding_version": 7, "placement_epoch": 3, "writer_epoch": 6, "policy_epoch": 2},
+    "observed": {"binding_version": 7, "placement_epoch": 3, "writer_epoch": 5, "policy_epoch": 2},
+    "result": {"allowed": false, "error_code": "EPOCH_MISMATCH"}
+  },
+  {
+    "id": "policy_epoch_stale",
+    "expected": {"binding_version": 7, "placement_epoch": 3, "writer_epoch": 5, "policy_epoch": 3},
+    "observed": {"binding_version": 7, "placement_epoch": 3, "writer_epoch": 5, "policy_epoch": 2},
+    "result": {"allowed": false, "error_code": "EPOCH_MISMATCH"}
+  },
+  {
+    "id": "independent_forward_advance_allowed",
+    "expected": {"binding_version": 7, "placement_epoch": 3, "writer_epoch": 5, "policy_epoch": 2},
+    "observed": {"binding_version": 8, "placement_epoch": 3, "writer_epoch": 5, "policy_epoch": 2},
+    "result": {"allowed": true, "error_code": null}
+  }
+]

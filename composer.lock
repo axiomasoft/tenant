@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "dc0c102a6eb60095be832a00e7733aae",
+    "content-hash": "63ddf31745ae74cd6c6daf9630eb2ed8",
     "packages": [
         {
             "name": "axiomasoft/packman",
@@ -161,7 +161,7 @@
             "version": "1.0.0",
             "dist": {
                 "type": "path",
-                "url": "packages/core",
+                "url": "php/core",
                 "reference": "ddfe86da6e93ab9533b247d562b0a9b8da78a7cc"
             },
             "require": {
@@ -209,7 +209,7 @@
             "version": "1.0.0",
             "dist": {
                 "type": "path",
-                "url": "packages/laravel",
+                "url": "php/laravel",
                 "reference": "1392a8d0269917c3dbab998acd24717cb6f543f6"
             },
             "require": {
@@ -278,7 +278,7 @@
             "version": "1.0.0",
             "dist": {
                 "type": "path",
-                "url": "packages/postgres",
+                "url": "php/postgres",
                 "reference": "2ae27bccee3c51907273bcbc45ffb759d233bace"
             },
             "require": {
@@ -6557,7 +6557,7 @@
             "version": "1.0.0",
             "dist": {
                 "type": "path",
-                "url": "packages/panels",
+                "url": "php/panels",
                 "reference": "4cf579c96b220b692e36b36bd91502af88565392"
             },
             "require": {
