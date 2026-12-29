@@ -3,6 +3,9 @@
   "package": "axiomasoft/tenant",
   "version": "v1",
   "migrations": "migrations/manifest.json",
+  "php_only_migrations": [
+    "php/postgres/database/migrations"
+  ],
   "fixtures": {
     "BindingValidation": 6,
     "EpochsAndStaleness": 6
